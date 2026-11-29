@@ -1501,7 +1501,7 @@ class GameVault final : public app::Concept
         case row_media:
             return 300.0f;
         case row_info:
-            return 560.0f;
+            return 610.0f;
         default:
             return 0.0f;
         }
@@ -2030,11 +2030,20 @@ class GameVault final : public app::Concept
         std::string genres;
         for (const gv::Json &x : detail_["genres"].items())
             genres += (genres.empty() ? "" : " · ") + clean(x.str());
+        float cx = tx + pw + 10;
         if (!genres.empty())
         {
             const float gw = f.regular.measure(genres, 17) + 24;
-            list.rounded_rect({tx + pw + 10, y - 26, gw, 34}, 8, kWhite.with_alpha(0.14f));
-            ui::text(list, f.regular, genres, tx + pw + 22, y - 3, 17, kInk2);
+            list.rounded_rect({cx, y - 26, gw, 34}, 8, kWhite.with_alpha(0.14f));
+            ui::text(list, f.regular, genres, cx + 12, y - 3, 17, kInk2);
+            cx += gw + 10;
+        }
+        const std::string age = detail_["ageRating"].str();
+        if (!age.empty()) // outlined, so it reads apart from the genres
+        {
+            const float aw = f.semibold.measure(age, 17) + 24;
+            list.bordered_rect({cx, y - 26, aw, 34}, 8, kBg.with_alpha(0.5f), 1.5f, kWhite.with_alpha(0.55f));
+            ui::text(list, f.semibold, age, cx + aw / 2, y - 3, 17, kInk, Align::center);
         }
         y += 74;
         const ui::ParagraphLines title = ui::paragraph_lines(f.display, g->title, 62, tw, 2);
@@ -2179,12 +2188,13 @@ class GameVault final : public app::Concept
             {"Publisher", clean(detail_["publisher"].str())},
             {"Genres", joined("genres")},
             {"Modes", joined("modes")},
+            {"Age rating", detail_["ageRating"].str()},
             {"Critic score", critic},
             {"User rating", user},
         };
         const bool info_focus = detail_row_ == row_info;
-        draw_info_panel(list, {kMargin, iy, pw2, 420}, "File information", file_rows, info_focus);
-        draw_info_panel(list, {kMargin + pw2 + 28, iy, pw2, 420}, "Game information", game_rows, info_focus);
+        draw_info_panel(list, {kMargin, iy, pw2, 464}, "File information", file_rows, info_focus);
+        draw_info_panel(list, {kMargin + pw2 + 28, iy, pw2, 464}, "Game information", game_rows, info_focus);
 
         list.pop_clip();
     }

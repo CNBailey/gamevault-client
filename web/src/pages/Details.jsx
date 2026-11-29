@@ -136,6 +136,7 @@ export function Details({ id, state, api, games, setGames, notify, onKeys, refre
           <div class="row gap">
             <span class="tag dark">{game.platform}</span>
             {game.genres && game.genres.length > 0 && <span class="tag">{game.genres.slice(0, 3).join(' · ')}</span>}
+            {game.ageRating && <span class="tag tag-age" title="Age rating">{game.ageRating}</span>}
           </div>
           <h1>{game.title}</h1>
           <p class="meta">{[game.year, game.developer, game.publisher, game.criticScore != null ? `Critic score ${game.criticScore}` : null].filter(Boolean).join(' · ')}</p>

@@ -55,6 +55,7 @@ def detail(g):
                             'line, so the page can be checked with a realistic amount of text in it.',
             'developer': 'Preview Studio', 'publisher': 'Stand-in Games', 'genres': ['Action', 'Adventure'],
             'modes': ['Single player'], 'criticScore': 70 + i % 25, 'userScore': 60 + i % 30,
+            'ageRating': ['PEGI 3', 'PEGI 7', 'PEGI 12', 'PEGI 16', 'PEGI 18'][i % 5],
             'backdrop': f'/media/backdrop-{i}.png', 'kind': 'ps4-pkg' if g['platform'] == 'PS4' else 'ps5-exfat',
             'fileCount': 1, 'screenshots': [f'/media/shot-{i}-{k}.png' for k in range(5)],
             'videos': [{'id': 'preview', 'name': 'Launch trailer'}]}
