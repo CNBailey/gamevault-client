@@ -200,6 +200,7 @@ struct Game
     std::int64_t size = 0;
     bool favourite = false;
     std::string works, works_note; // works: "yes", "no" or "" (not tested), marked on the server
+    int min_age = -1;              // youngest age its rating allows (PEGI 12 -> 12), -1: no rating
     std::uint32_t cover = 0; // texture, 0 until loaded
     int cover_w = 0, cover_h = 0;
     bool cover_asked = false;
@@ -234,6 +235,7 @@ struct ServiceState
     std::string server, ps5_drive, ps4_drive, transfer;
     int connections = 0, measured_connections = 0, measured_mbps = 0, play_limit = 0;
     bool notify = true, check_files = true;
+    int kids_age = 0; // Kids mode: 0 off, else only games rated this age or under
     std::vector<Drive> drives;
     std::map<std::string, double> reserved;
     std::vector<Installed> installed;
@@ -261,6 +263,7 @@ ServiceState parse_state(const gv::Json &j)
     s.play_limit = static_cast<int>(set["playLimitMBps"].i64());
     s.notify = set["notify"].boolean(true);
     s.check_files = set["checkFiles"].boolean(true);
+    s.kids_age = static_cast<int>(set["kidsAge"].i64());
     for (const gv::Json &d : j["drives"].items())
         s.drives.push_back({d["id"].str(), d["label"].str(), d["free"].num(), d["total"].num()});
     const gv::Json &reserved = j["reserved"];
@@ -387,9 +390,12 @@ enum class Section
 constexpr int kSections = 4;
 constexpr const char *kSectionNames[kSections] = {"Library", "Downloads", "Storage", "Settings"};
 
-constexpr const char *kFilters[] = {"All",     "PS5",        "PS4",        "On this PS5", "Not on this PS5",
-                                    "Updates", "Favourites", "Not tested", "Doesn't work"};
-constexpr int kFilterCount = 9;
+constexpr const char *kFilters[] = {"All",        "PS5",        "PS4",          "On this PS5", "Not on this PS5",
+                                    "Updates",    "Favourites", "Not tested",   "Doesn't work", "12 and under"};
+constexpr int kFilterCount = 10;
+// Kids mode age limits offered (0 = off)
+constexpr int kKidsAges[] = {0, 3, 7, 12, 16};
+constexpr int kKidsAgeCount = 5;
 constexpr const char *kSorts[] = {"Title A–Z", "Date added", "Release date", "Size"};
 constexpr int kSortCount = 4;
 
@@ -400,6 +406,16 @@ constexpr float kTileH = 342.0f;
 constexpr float kTileGapX = 32.0f; // 7 x 228 + 6 x 32 = 1788: the full width
 constexpr float kRowH = kTileH + 84.0f;
 constexpr float kGridTop = 228.0f;
+
+// The Kids mode dialog's steps
+enum class PinStep
+{
+    none,
+    unlock,
+    age,
+    new_pin,
+    confirm_pin,
+};
 
 enum class SettingRow
 {
@@ -412,6 +428,7 @@ enum class SettingRow
     play_limit,
     notify,
     check_files,
+    kids,
     update,
     stop,
 };
@@ -567,6 +584,12 @@ class GameVault final : public app::Concept
         }
         prompt_.update(dt);
 
+        if (pin_step_ != PinStep::none)
+        {
+            update_pin(input, feedback);
+            return;
+        }
+
         if (confirm_open_)
         {
             if (input.is_pressed(Action::confirm))
@@ -591,6 +614,8 @@ class GameVault final : public app::Concept
                 close_details();
             const int step = input.is_pressed(Action::page_next) ? 1 : kSections - 1;
             section_ = static_cast<Section>((static_cast<int>(section_) + step) % kSections);
+            if (section_ != Section::settings)
+                lock_settings();
             feedback.play(audio::Cue::tab);
             section_age_ = 0.0f;
         }
@@ -668,6 +693,8 @@ class GameVault final : public app::Concept
             draw_splash(frame.overlay);
         if (confirm_open_)
             draw_confirm(frame.overlay);
+        if (pin_step_ != PinStep::none)
+            draw_pin(frame.overlay);
         if (prompt_.is_open() || prompt_.visible())
         {
             frame.glass = true;
@@ -698,6 +725,8 @@ class GameVault final : public app::Concept
             {0.8f, 0, Direction::none, "storage"},
             {0.4f, action_bit(Action::page_next), Direction::none, nullptr},
             {0.8f, 0, Direction::none, "settings"},
+            {0.4f, action_bit(Action::confirm), Direction::none, nullptr}, // Kids mode on: the PIN pad
+            {0.8f, 0, Direction::none, "pin"},
         };
         return kTour;
     }
@@ -752,8 +781,15 @@ class GameVault final : public app::Concept
             const gv::Json j = gv::Json::parse(r.body, &ok);
             if (ok)
             {
+                const int kids_before = state_.kids_age;
                 state_ = parse_state(j);
                 service_ok_ = true;
+                if (state_.kids_age != kids_before)
+                {
+                    rows_dirty_ = true;
+                    if (details_open_ && state_.kids_age > 0)
+                        close_details();
+                }
                 status_line_.clear();
                 return;
             }
@@ -870,6 +906,7 @@ class GameVault final : public app::Concept
             g.favourite = x["favourite"].boolean();
             g.works = x["works"].str();
             g.works_note = x["worksNote"].str();
+            g.min_age = x["minAge"].is_null() ? -1 : static_cast<int>(x["minAge"].i64());
             next.push_back(std::move(g));
         }
         for (auto &kv : old)
@@ -961,7 +998,9 @@ class GameVault final : public app::Concept
 
     void save_setting(const std::string &key, const std::string &json_value)
     {
-        act("PUT", "/api/settings", "{\"" + key + "\":" + json_value + "}", "Saved");
+        // In Kids mode the service wants the PIN with every change.
+        const std::string pin = state_.kids_age > 0 ? ",\"pin\":" + gv::json_quote(unlock_pin_) : std::string();
+        act("PUT", "/api/settings", "{\"" + key + "\":" + json_value + pin + "}", "Saved");
     }
 
     // Snapshots (PC preview): everything is loaded before the first picture.
@@ -992,6 +1031,9 @@ class GameVault final : public app::Concept
         for (std::size_t i = 0; i < games_.size(); ++i)
         {
             const Game &g = games_[i];
+            // Kids mode: games over the age limit (or with no rating) aren't shown at all
+            if (state_.kids_age > 0 && !(g.min_age >= 0 && g.min_age <= state_.kids_age))
+                continue;
             const GameStatus st = status_of(g, state_);
             const bool on = st.status == Status::downloaded || st.status == Status::update;
             bool keep = true;
@@ -1020,6 +1062,9 @@ class GameVault final : public app::Concept
                 break;
             case 8:
                 keep = g.works == "no";
+                break;
+            case 9:
+                keep = g.min_age >= 0 && g.min_age <= 12;
                 break;
             default:
                 break;
@@ -2549,7 +2594,7 @@ class GameVault final : public app::Concept
     {
         std::vector<SettingRow> rows{SettingRow::server,     SettingRow::test,       SettingRow::drive,
                                      SettingRow::ps4_drive,  SettingRow::connections, SettingRow::speed_test, SettingRow::play_limit,
-                                     SettingRow::notify,     SettingRow::check_files};
+                                     SettingRow::notify,     SettingRow::check_files, SettingRow::kids};
         if (state_.update_ready)
             rows.push_back(SettingRow::update);
         rows.push_back(SettingRow::stop);
@@ -2558,6 +2603,12 @@ class GameVault final : public app::Concept
 
     void update_settings(const InputFrame &input, app::Feedback &feedback)
     {
+        if (settings_locked())
+        {
+            if (input.is_pressed(Action::confirm))
+                open_pin(PinStep::unlock, feedback);
+            return;
+        }
         const auto rows = setting_rows();
         move_focus(input, feedback, settings_focus_, static_cast<int>(rows.size()));
         settings_focus_ = std::min(settings_focus_, static_cast<int>(rows.size()) - 1);
@@ -2713,6 +2764,16 @@ class GameVault final : public app::Concept
                 feedback.play(audio::Cue::toggle);
             }
             break;
+        case SettingRow::kids:
+            if (confirm)
+            {
+                age_choice_ = 3; // 12
+                for (int i = 0; i < kKidsAgeCount; ++i)
+                    if (kKidsAges[i] == state_.kids_age && state_.kids_age > 0)
+                        age_choice_ = i;
+                open_pin(PinStep::age, feedback);
+            }
+            break;
         case SettingRow::update:
             if (confirm)
                 ask("Restart GameVault as version " + state_.elf_version + "? A download in progress pauses for a moment and carries on.",
@@ -2733,6 +2794,19 @@ class GameVault final : public app::Concept
     {
         const ui::Fonts &f = context_.fonts;
         ui::text(list, f.display, "Settings", kMargin, 190, 48, kInk);
+        if (settings_locked())
+        {
+            const Rect r{kMargin, 250, 1920 - 2 * kMargin, 230};
+            list.rounded_rect(r, 18, kPanel);
+            draw_padlock(list, r.x + 60, r.y + 62, kAccent);
+            ui::text(list, f.semibold, "Kids mode is on", r.x + 130, r.y + 82, 34, kInk);
+            ui::text(list, f.regular,
+                     "Only games rated " + std::to_string(state_.kids_age) + " and under are shown, and settings are locked.",
+                     r.x + 130, r.y + 132, 24, kInk2);
+            ui::text(list, f.regular, "Press X and enter the PIN to change settings or switch Kids mode off.", r.x + 130, r.y + 172,
+                     24, kInk2);
+            return;
+        }
         const auto rows = setting_rows();
         const float width = 1920 - 2 * kMargin;
         constexpr float kRow = 82.0f;
@@ -2808,6 +2882,12 @@ class GameVault final : public app::Concept
                 label = "Check each image after it downloads";
                 value = state_.check_files ? "On" : "Off";
                 arrows = true;
+                break;
+            case SettingRow::kids:
+                label = "Kids mode";
+                value = state_.kids_age > 0 ? "On · games rated " + std::to_string(state_.kids_age) + " and under"
+                                            : "Off · locks GameVault to games for children, with a PIN";
+                help = "✕";
                 break;
             case SettingRow::update:
                 label = "Update GameVault";
@@ -2907,6 +2987,8 @@ class GameVault final : public app::Concept
             dot = kBad;
             text = "Can't reach GameVault";
         }
+        else if (state_.kids_age > 0)
+            text = "Kids mode · rated " + std::to_string(state_.kids_age) + " and under";
         else
             text = "GameVault connected · " + std::to_string(games_.size()) + " games";
         if (state_.update_ready)
@@ -3023,7 +3105,10 @@ class GameVault final : public app::Concept
                 hints = {{ui::Button::cross, "Delete game"}};
                 break;
             case Section::settings:
-                hints = {{ui::Button::cross, "Select"}, {ui::Button::dpad, "Change"}};
+                if (settings_locked())
+                    hints = {{ui::Button::cross, "Enter PIN"}};
+                else
+                    hints = {{ui::Button::cross, "Select"}, {ui::Button::dpad, "Change"}};
                 break;
             }
         if (!details_open_)
@@ -3043,6 +3128,285 @@ class GameVault final : public app::Concept
         ui::text(list, f.semibold, fit(f.semibold, toast_, 24, w - 48), 960, r.y + 43, 24,
                  toast_error_ ? Color::rgb(0xFFB4B4) : kInk, Align::center);
         list.pop_opacity();
+    }
+
+    // ---- Kids mode: age, PIN entry ------------------------------------------------------
+
+    bool settings_locked() const { return state_.kids_age > 0 && !settings_unlocked_; }
+
+    void lock_settings()
+    {
+        settings_unlocked_ = false;
+        unlock_pin_.clear();
+    }
+
+    void open_pin(PinStep step, app::Feedback &feedback)
+    {
+        pin_step_ = step;
+        pin_len_ = 4;
+        pin_.assign(static_cast<std::size_t>(pin_len_), '0');
+        pin_cursor_ = 0;
+        pin_error_.clear();
+        if (step == PinStep::age && state_.kids_age == 0 && age_choice_ == 0)
+            age_choice_ = 3;
+        feedback.play(audio::Cue::open);
+    }
+
+    void pin_reset_entry(int len)
+    {
+        pin_len_ = len;
+        pin_.assign(static_cast<std::size_t>(len), '0');
+        pin_cursor_ = 0;
+    }
+
+    // One request to the service about Kids mode; then the state is read again.
+    void kids_request(const std::string &path, const std::string &body, std::function<void()> on_ok)
+    {
+        pin_busy_ = true;
+        api_.run([this, path, body, on_ok] {
+            gv::HttpResult r = gv::http("POST", std::string(kService) + path, body, 15);
+            gv::HttpResult s = gv::http("GET", std::string(kService) + "/api/state", {}, 5);
+            api_.post([this, r, s, on_ok] {
+                pin_busy_ = false;
+                apply_state(s);
+                if (r.ok())
+                    on_ok();
+                else
+                {
+                    pin_error_ = r.error.empty() ? "GameVault didn't answer" : r.error;
+                    pin_reset_entry(pin_len_);
+                }
+            });
+        });
+    }
+
+    void update_pin(const InputFrame &input, app::Feedback &feedback)
+    {
+        if (pin_busy_)
+            return;
+        if (input.is_pressed(Action::back))
+        {
+            pin_step_ = PinStep::none;
+            feedback.play(audio::Cue::back);
+            return;
+        }
+        if (pin_step_ == PinStep::age)
+        {
+            const int lowest = state_.kids_age > 0 ? 0 : 1; // "Off" only when it's on
+            if (input.nav == Direction::left && age_choice_ > lowest)
+            {
+                --age_choice_;
+                feedback.play(audio::Cue::focus);
+            }
+            else if (input.nav == Direction::right && age_choice_ + 1 < kKidsAgeCount)
+            {
+                ++age_choice_;
+                feedback.play(audio::Cue::focus);
+            }
+            age_choice_ = std::max(age_choice_, lowest);
+            if (!input.is_pressed(Action::confirm))
+                return;
+            feedback.play(audio::Cue::select);
+            const int age = kKidsAges[age_choice_];
+            if (state_.kids_age == 0)
+            {
+                pin_step_ = PinStep::new_pin;
+                pin_reset_entry(4);
+                pin_error_.clear();
+                return;
+            }
+            const std::string body = "{\"age\":" + std::to_string(age) + ",\"currentPin\":" + gv::json_quote(unlock_pin_) + "}";
+            kids_request("/api/kids", body, [this, age] {
+                pin_step_ = PinStep::none;
+                if (age == 0)
+                {
+                    lock_settings();
+                    toast("Kids mode is off");
+                }
+                else
+                    toast("Kids mode: games rated " + std::to_string(age) + " and under");
+            });
+            return;
+        }
+
+        // Digits: up / down change the one under the cursor, left / right move.
+        if (input.nav == Direction::up || input.nav == Direction::down)
+        {
+            char &c = pin_[static_cast<std::size_t>(pin_cursor_)];
+            const int d = c - '0';
+            c = static_cast<char>('0' + (d + (input.nav == Direction::up ? 1 : 9)) % 10);
+            feedback.play(audio::Cue::focus);
+        }
+        else if (input.nav == Direction::left && pin_cursor_ > 0)
+        {
+            --pin_cursor_;
+            feedback.play(audio::Cue::focus);
+        }
+        else if (input.nav == Direction::right && pin_cursor_ + 1 < pin_len_)
+        {
+            ++pin_cursor_;
+            feedback.play(audio::Cue::focus);
+        }
+        if (pin_step_ == PinStep::unlock && input.is_pressed(Action::west))
+        {
+            pin_reset_entry(pin_len_ == 4 ? 6 : 4); // a reset code from the server is 6 digits
+            pin_error_.clear();
+            feedback.play(audio::Cue::toggle);
+        }
+        if (!input.is_pressed(Action::confirm))
+            return;
+        if (pin_cursor_ + 1 < pin_len_)
+        {
+            ++pin_cursor_;
+            feedback.play(audio::Cue::focus);
+            return;
+        }
+        feedback.play(audio::Cue::select);
+        const std::string typed = pin_;
+        switch (pin_step_)
+        {
+        case PinStep::unlock:
+            if (pin_len_ == 6)
+                kids_request("/api/kids", "{\"age\":0,\"code\":" + gv::json_quote(typed) + "}", [this] {
+                    pin_step_ = PinStep::none;
+                    lock_settings();
+                    toast("Kids mode is off. Switch it on again in Settings with a new PIN.");
+                });
+            else
+                kids_request("/api/kids/check", "{\"pin\":" + gv::json_quote(typed) + "}", [this, typed] {
+                    pin_step_ = PinStep::none;
+                    settings_unlocked_ = true;
+                    unlock_pin_ = typed;
+                });
+            break;
+        case PinStep::new_pin:
+            first_pin_ = typed;
+            pin_step_ = PinStep::confirm_pin;
+            pin_reset_entry(4);
+            pin_error_.clear();
+            break;
+        case PinStep::confirm_pin:
+            if (typed != first_pin_)
+            {
+                pin_step_ = PinStep::new_pin;
+                pin_reset_entry(4);
+                pin_error_ = "The two PINs didn't match. Choose the PIN again.";
+                break;
+            }
+            {
+                const int age = kKidsAges[age_choice_];
+                kids_request("/api/kids", "{\"age\":" + std::to_string(age) + ",\"pin\":" + gv::json_quote(typed) + "}",
+                             [this, age, typed] {
+                                 pin_step_ = PinStep::none;
+                                 settings_unlocked_ = true; // still in Settings: stays open until you leave it
+                                 unlock_pin_ = typed;
+                                 toast("Kids mode is on: games rated " + std::to_string(age) + " and under");
+                             });
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    void draw_padlock(gfx::DrawList &list, float cx, float cy, Color c) const
+    {
+        list.bordered_rect({cx - 15, cy - 30, 30, 34}, 15, Color::rgb(0, 0.0f), 5, c);
+        list.rounded_rect({cx - 24, cy - 8, 48, 40}, 8, c);
+        list.rounded_rect({cx - 3, cy + 4, 6, 14}, 3, kBg);
+    }
+
+    void draw_pin(gfx::DrawList &list) const
+    {
+        const ui::Fonts &f = context_.fonts;
+        list.rounded_rect({0, 0, 1920, 1080}, 0, Color::rgb(0, 0.65f));
+        const Rect r{430, 300, 1060, 470};
+        list.shadow(r, 24, 50, Color::rgb(0, 0.6f));
+        list.bordered_rect(r, 24, kPanel, 1, kLine);
+        std::string title, sub;
+        switch (pin_step_)
+        {
+        case PinStep::age:
+            title = "Kids mode";
+            sub = state_.kids_age > 0 ? "Change the age limit, or switch Kids mode off."
+                                      : "Only games rated for this age or younger are shown and can be downloaded.";
+            break;
+        case PinStep::unlock:
+            title = pin_len_ == 6 ? "Enter the reset code" : "Enter the PIN";
+            sub = pin_len_ == 6 ? "On the GameVault server's web page: Settings > PS5 Kids mode > Get a reset code. It switches Kids mode off."
+                                : "Kids mode is on. Forgot the PIN? Press Square for a reset code from the GameVault server.";
+            break;
+        case PinStep::new_pin:
+            title = "Choose a 4-digit PIN";
+            sub = "You'll need it to change settings or switch Kids mode off.";
+            break;
+        case PinStep::confirm_pin:
+            title = "Enter the PIN again";
+            sub = "To check it.";
+            break;
+        default:
+            break;
+        }
+        ui::text(list, f.semibold, title, r.x + 56, r.y + 82, 36, kInk);
+        const ui::ParagraphLines lines = ui::paragraph_lines(f.regular, sub, 23, r.w - 112, 2);
+        float y = r.y + 130;
+        for (const std::string &l : lines.lines)
+        {
+            ui::text(list, f.regular, l, r.x + 56, y, 23, kInk2);
+            y += 32;
+        }
+
+        const float cy = r.y + 270;
+        if (pin_step_ == PinStep::age)
+        {
+            const int age = kKidsAges[age_choice_];
+            const std::string v = age == 0 ? "Off" : "Rated " + std::to_string(age) + " and under";
+            const float w = ui::text(list, f.semibold, v, 960, cy + 14, 40, kInk, Align::center);
+            const int lowest = state_.kids_age > 0 ? 0 : 1;
+            list.triangle({960 - w / 2 - 50, cy - 10, 20, 20}, age_choice_ > lowest ? kInk : kLine, 0.0f, -1.5708f);
+            list.triangle({960 + w / 2 + 30, cy - 10, 20, 20}, age_choice_ + 1 < kKidsAgeCount ? kInk : kLine, 0.0f, 1.5708f);
+        }
+        else
+        {
+            constexpr float kBox = 84.0f, kGap = 20.0f;
+            const float total = pin_len_ * kBox + (pin_len_ - 1) * kGap;
+            float x = 960 - total / 2;
+            for (int i = 0; i < pin_len_; ++i)
+            {
+                const Rect b{x, cy - 48, kBox, 100};
+                const bool cur = i == pin_cursor_;
+                list.bordered_rect(b, 16, Color::rgb(0x0E1218), cur ? 3.0f : 1.5f, cur ? kAccent : kLine);
+                if (cur) // only the digit being chosen is shown
+                {
+                    ui::text(list, f.display, std::string(1, pin_[static_cast<std::size_t>(i)]), b.x + kBox / 2, b.y + 70, 52, kInk,
+                             Align::center);
+                    list.triangle({b.x + kBox / 2 - 9, b.y - 26, 18, 14}, kMuted, 0.0f, 0.0f);
+                    list.triangle({b.x + kBox / 2 - 9, b.y + 112, 18, 14}, kMuted, 0.0f, 3.14159f);
+                }
+                else if (i < pin_cursor_)
+                    list.rounded_rect({b.x + kBox / 2 - 9, b.y + 41, 18, 18}, 9, kInk);
+                x += kBox + kGap;
+            }
+        }
+        if (!pin_error_.empty())
+            ui::text(list, f.semibold, fit(f.semibold, pin_error_, 22, r.w - 112), 960, r.y + 380, 22, Color::rgb(0xFF9A9A),
+                     Align::center);
+        else if (pin_busy_)
+            ui::text(list, f.regular, "Checking...", 960, r.y + 380, 22, kMuted, Align::center);
+
+        std::vector<ui::Hint> hints;
+        if (pin_step_ == PinStep::age)
+            hints = {{ui::Button::dpad, "Change"}, {ui::Button::cross, "OK"}, {ui::Button::circle, "Cancel"}};
+        else
+        {
+            hints = {{ui::Button::dpad, "Digit"}, {ui::Button::cross, pin_cursor_ + 1 < pin_len_ ? "Next" : "OK"}};
+            if (pin_step_ == PinStep::unlock)
+                hints.push_back({ui::Button::square, pin_len_ == 6 ? "Use the PIN" : "Reset code"});
+            hints.push_back({ui::Button::circle, "Cancel"});
+        }
+        ui::HintLayout layout;
+        layout.cy = r.y + r.h - 46;
+        ui::draw_hints(list, f, ui::GlyphStyle::dark(), hints.data(), static_cast<int>(hints.size()), r.x + 56, false, layout);
     }
 
     void draw_confirm(gfx::DrawList &list) const
@@ -3082,6 +3446,13 @@ class GameVault final : public app::Concept
     Section section_ = Section::library;
 
     ServiceState state_;
+    // Kids mode
+    PinStep pin_step_ = PinStep::none;
+    std::string pin_, first_pin_, pin_error_;
+    int pin_len_ = 4, pin_cursor_ = 0, age_choice_ = 3;
+    bool pin_busy_ = false;
+    bool settings_unlocked_ = false; // until you leave Settings
+    std::string unlock_pin_;
     bool service_ok_ = false;
     bool start_tried_ = false;
     bool state_busy_ = false;

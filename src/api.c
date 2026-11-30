@@ -19,6 +19,7 @@
 #include "platform.h"
 #include "settings.h"
 #include "speedtest.h"
+#include "kids.h"
 #include "tile.h"
 
 #ifndef GV_VERSION
@@ -64,7 +65,7 @@ static void state(http_res_t *res) {
   jw_kv_str(&b, "firmware", fw, true);
   jw_kv_bool(&b, "gameRunning", platform_game_running(), true);
   sbuf_puts(&b, ",\"settings\":");
-  settings_to_json(&s, &b);
+  settings_to_public_json(&s, &b);
   sbuf_puts(&b, ",\"drives\":");
   console_drives_json(&b);
   sbuf_puts(&b, ",\"reserved\":{");
@@ -145,22 +146,31 @@ static void api(const http_req_t *req, http_res_t *res) {
 
   if (is(req, "GET", "/api/state")) { state(res); return; }
 
+  if (kids_api(req, res)) return;
+
   if (is(req, "GET", "/api/settings")) {
     settings_t s = settings_get();
     sbuf_t b;
     sbuf_init(&b);
-    settings_to_json(&s, &b);
+    settings_to_public_json(&s, &b);
     res_json(res, 200, &b);
     return;
   }
   if (is(req, "PUT", "/api/settings")) {
     settings_t s = settings_get();
+    if (s.kids_age > 0) { /* Kids mode: settings need the PIN ({"pin": "1234", ...}) */
+      jval_t *b = json_parse(req->body);
+      const char *pin = json_str(b, "pin", "");
+      bool ok = kids_unlock(pin, err, sizeof err);
+      json_free(b);
+      if (!ok) { res_error(res, 403, *pin ? err : "Kids mode is on: settings need the PIN"); return; }
+    }
     const char *e = settings_apply_json(&s, req->body);
     if (e) { res_error(res, 400, e); return; }
     settings_set(&s);
     sbuf_t b;
     sbuf_init(&b);
-    settings_to_json(&s, &b);
+    settings_to_public_json(&s, &b);
     res_json(res, 200, &b);
     return;
   }

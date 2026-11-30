@@ -18,7 +18,7 @@ endif
 
 ELF     := gamevault.elf
 COMMON  := src/util.c src/json.c src/settings.c src/http_server.c src/http_client.c \
-           src/console.c src/downloads.c src/speedtest.c src/tile.c src/api.c src/main.c
+           src/console.c src/downloads.c src/speedtest.c src/tile.c src/kids.c src/api.c src/main.c
 ZLIB    := $(addprefix third_party/zlib/,adler32.c crc32.c inffast.c inflate.c inftrees.c zutil.c)
 OBJS    := $(patsubst %.c,build/ps5/%.o,$(COMMON) src/platform_ps5.c build/assets.c) \
            $(patsubst %.c,build/ps5/%.o,$(ZLIB)) build/ps5/app_blob.o

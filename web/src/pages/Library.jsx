@@ -24,6 +24,9 @@ export function Library({ state, games, setGames, api, notify, onKeys, gamesErro
     return games
       .map((g) => ({ g, st: gameStatus(g, state) }))
       .filter(({ g, st }) => {
+        // Kids mode (switched on in the PS5 app): only games rated up to its age
+        const kids = state.settings.kidsAge;
+        if (kids > 0 && !(g.minAge != null && g.minAge <= kids)) return false;
         if (q && !g.title.toLowerCase().includes(q) && !String(g.titleId || '').toLowerCase().includes(q)) return false;
         const on = st.status === 'downloaded' || st.status === 'update';
         switch (filter) {

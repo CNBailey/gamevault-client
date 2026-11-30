@@ -3,7 +3,7 @@
 VERSION ?= $(shell cat VERSION 2>/dev/null || echo dev)
 CC      ?= cc
 COMMON  := src/util.c src/json.c src/settings.c src/http_server.c src/http_client.c \
-           src/console.c src/downloads.c src/speedtest.c src/tile.c src/api.c src/main.c
+           src/console.c src/downloads.c src/speedtest.c src/tile.c src/kids.c src/api.c src/main.c
 ZLIB    := $(addprefix third_party/zlib/,adler32.c crc32.c inffast.c inflate.c inftrees.c zutil.c)
 SRCS    := $(COMMON) src/platform_posix.c build/assets.c
 CFLAGS  += -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-format-truncation -Isrc -Ithird_party/zlib -DGV_VERSION='"$(VERSION)"'

@@ -31,7 +31,12 @@ static bool valid_drive(const char *d) {
   return false;
 }
 
-const char *settings_apply_json(settings_t *s, const char *json) {
+static const char *apply(settings_t *s, const char *json, bool from_file);
+
+const char *settings_apply_json(settings_t *s, const char *json) { return apply(s, json, false); }
+const char *settings_load_json(settings_t *s, const char *json) { return apply(s, json, true); }
+
+static const char *apply(settings_t *s, const char *json, bool from_file) {
   jval_t *v = json_parse(json);
   if (!v || v->type != J_OBJ) { json_free(v); return "Settings must be a JSON object"; }
   const char *err = NULL;
@@ -76,11 +81,21 @@ const char *settings_apply_json(settings_t *s, const char *json) {
   }
   const char *nfs = json_str(v, "nfsExport", NULL);
   if (nfs) snprintf(s->nfs_export, sizeof s->nfs_export, "%s", nfs);
+  if (from_file) { /* Kids mode is changed only through /api/kids, with the PIN */
+    s->kids_age = (int)json_num(v, "kidsAge", 0);
+    snprintf(s->kids_salt, sizeof s->kids_salt, "%s", json_str(v, "kidsSalt", ""));
+    snprintf(s->kids_hash, sizeof s->kids_hash, "%s", json_str(v, "kidsPinHash", ""));
+    if (s->kids_age < 0 || s->kids_age > 18 || !s->kids_hash[0]) s->kids_age = 0;
+  }
   json_free(v);
   return err;
 }
 
-void settings_to_json(const settings_t *s, sbuf_t *out) {
+static void to_json(const settings_t *s, sbuf_t *out, bool with_pin);
+void settings_to_json(const settings_t *s, sbuf_t *out) { to_json(s, out, true); }
+void settings_to_public_json(const settings_t *s, sbuf_t *out) { to_json(s, out, false); }
+
+static void to_json(const settings_t *s, sbuf_t *out, bool with_pin) {
   sbuf_puts(out, "{");
   jw_kv_str(out, "server", s->server, false);
   jw_kv_str(out, "ps5Drive", s->ps5_drive, true);
@@ -93,6 +108,11 @@ void settings_to_json(const settings_t *s, sbuf_t *out) {
   jw_kv_bool(out, "checkFiles", s->check_files, true);
   jw_kv_str(out, "transfer", s->transfer, true);
   jw_kv_str(out, "nfsExport", s->nfs_export, true);
+  jw_kv_int(out, "kidsAge", s->kids_age, true);
+  if (with_pin) {
+    jw_kv_str(out, "kidsSalt", s->kids_salt, true);
+    jw_kv_str(out, "kidsPinHash", s->kids_hash, true);
+  }
   sbuf_puts(out, "}");
 }
 
@@ -103,7 +123,7 @@ void settings_load(void) {
   path(p, sizeof p);
   char *text = read_file(p, NULL);
   if (text) {
-    const char *err = settings_apply_json(&s, text);
+    const char *err = settings_load_json(&s, text);
     if (err) log_msg("settings.json: %s", err);
     free(text);
   }

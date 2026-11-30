@@ -48,6 +48,10 @@ export function Details({ id, state, api, games, setGames, notify, onKeys, refre
 
   if (error) return <div class="panel empty"><h2>Couldn't load this game</h2><p class="muted">{error}</p><button class="btn" onClick={() => history.back()} data-autofocus>Back</button></div>;
   if (!game) return <p class="muted">Loading…</p>;
+  const kids = state.settings.kidsAge;
+  if (kids > 0 && !(game.minAge != null && game.minAge <= kids)) {
+    return <p class="muted">Kids mode is on: only games rated {kids} and under are shown.</p>;
+  }
 
   const st = gameStatus(game, state, isPs4 ? chosen : undefined);
   const where = st.installed && st.installed.kind === 'ps4-pkg'

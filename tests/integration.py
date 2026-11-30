@@ -95,9 +95,9 @@ ps4_pkg(os.path.join(FILES, 'hades.pkg'), 'EP9000-CUSA00002_00-0000000000000000'
 ps4_pkg(os.path.join(FILES, 'hades-patch.pkg'), 'EP9000-CUSA00002_00-0000000000000000', '01.10', 'gp', 'Hades')
 
 GAMES = {
-    1: {'game': {'id': 1, 'title': 'Test Game', 'platform': 'PS5', 'titleId': 'PPSA12345', 'version': '01.000.002', 'path': '/games/PS5/' + IMAGE},
+    1: {'game': {'id': 1, 'title': 'Test Game', 'platform': 'PS5', 'titleId': 'PPSA12345', 'version': '01.000.002', 'path': '/games/PS5/' + IMAGE, 'minAge': 7},
         'files': {'kind': 'ps5-exfat', 'files': [{'path': IMAGE, 'size': os.path.getsize(os.path.join(FILES, IMAGE)), 'disk': IMAGE}]}},
-    2: {'game': {'id': 2, 'title': 'Folder Game', 'platform': 'PS5', 'titleId': 'PPSA54321', 'version': '01.000.000', 'path': '/games/PS5/Folder Game'},
+    2: {'game': {'id': 2, 'title': 'Folder Game', 'platform': 'PS5', 'titleId': 'PPSA54321', 'version': '01.000.000', 'path': '/games/PS5/Folder Game', 'minAge': 18},
         'files': {'kind': 'ps5-folder', 'files': [
             {'path': 'sce_sys/param.json', 'size': os.path.getsize(os.path.join(FILES, 'folder/sce_sys/param.json')), 'disk': 'folder/sce_sys/param.json'},
             {'path': 'eboot.bin', 'size': os.path.getsize(os.path.join(FILES, 'folder/eboot.bin')), 'disk': 'folder/eboot.bin'}]}},
@@ -110,6 +110,7 @@ GAMES = {
         'files': {'kind': 'ps5-exfat', 'files': [{'path': 'PPSA77777-Broken.exfat', 'size': 4 * 1024 * 1024, 'disk': 'bad.exfat'}]}},
 }
 SLOW = {'on': False}
+RESET_CODES = {'424242'}  # handed out by the server's Settings page; each works once
 
 
 class Vault(http.server.BaseHTTPRequestHandler):
@@ -128,6 +129,11 @@ class Vault(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         parts = self.path.split('?')[0].strip('/').split('/')
+        if parts == ['api', 'v1', 'kids', 'check']:
+            code = urllib.parse.parse_qs(self.path.split('?', 1)[1] if '?' in self.path else '').get('code', [''])[0]
+            ok = code in RESET_CODES
+            RESET_CODES.discard(code)
+            return self.send_json({'ok': ok})
         if parts == ['api', 'v1', 'health']:
             return self.send_json({'ok': True, 'version': 'fake', 'games': len(GAMES)})
         if len(parts) >= 4 and parts[:3] == ['api', 'v1', 'games'] and int(parts[3]) in GAMES:
@@ -396,6 +402,34 @@ try:
     # Static interface.
     with urllib.request.urlopen(f'http://127.0.0.1:{port}/') as r:
         check('interface served', r.status == 200 and 'text/html' in r.headers['Content-Type'])
+
+    # Kids mode: only games up to an age, locked with a PIN.
+    check('kids mode off to start with', call('GET', '/api/kids')[1] == {'on': False, 'age': 0, 'waitSeconds': 0})
+    check('kids mode needs a 4-digit PIN', call('POST', '/api/kids', {'age': 12, 'pin': '12'})[0] == 400)
+    s, r = call('POST', '/api/kids', {'age': 12, 'pin': '4321'})
+    check('kids mode on', s == 200 and r['on'] and r['age'] == 12, r)
+    saved = open(os.path.join(ROOT, 'data/gamevault/settings.json')).read()
+    st = call('GET', '/api/settings')[1]
+    check('PIN kept hashed, never sent', '4321' not in saved and 'kidsPinHash' in saved and 'kidsPinHash' not in st
+          and 'kidsPinHash' not in json.dumps(call('GET', '/api/state')[1]) and st['kidsAge'] == 12)
+    check('settings can\'t switch kids mode off', call('PUT', '/api/settings', {'kidsAge': 0, 'pin': '4321'})[0] == 200
+          and call('GET', '/api/kids')[1]['on'])
+    check('settings need the PIN in kids mode', call('PUT', '/api/settings', {'notify': True})[0] == 403
+          and call('PUT', '/api/settings', {'notify': True, 'pin': '1111'})[0] == 403)
+    s, r = call('POST', '/api/downloads', {'gameId': 2})
+    check('kids mode refuses an 18 game', s == 409 and '18+' in r['error'], r)
+    s, r = call('POST', '/api/downloads', {'gameId': 5})
+    check('kids mode refuses an unrated game', s == 409 and 'no age rating' in r['error'], r)
+    check('wrong PIN refused', call('POST', '/api/kids/check', {'pin': '0000'})[0] == 403
+          and call('POST', '/api/kids/check', {'pin': '4321'})[0] == 200)
+    check('switching off needs the PIN', call('POST', '/api/kids', {'age': 0, 'currentPin': '9999'})[0] == 403)
+    s, r = call('POST', '/api/kids', {'age': 0, 'code': '424242'})
+    check('server reset code switches it off, once', s == 200 and not r['on'] and '424242' not in RESET_CODES, r)
+    call('POST', '/api/kids', {'age': 7, 'pin': '2468'})
+    for _ in range(5):
+        call('POST', '/api/kids/check', {'pin': '1357'})
+    s, r = call('POST', '/api/kids/check', {'pin': '2468'})
+    check('five wrong tries lock it for a minute', s == 403 and 'Wait' in r['error'] and call('GET', '/api/kids')[1]['waitSeconds'] > 0, r)
 
     # After a reboot an autostart tool loads the first .elf it was given; when an update
     # has saved a newer one next to the tile, GameVault hands over to it.

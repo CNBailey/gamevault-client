@@ -15,6 +15,9 @@ typedef struct {
   bool check_files;      /* check size and image header after download */
   char transfer[8];      /* "auto" | "http" | "nfs" */
   char nfs_export[256];  /* e.g. synology:/volume1/Games (NFS, when supported) */
+  int kids_age;          /* Kids mode: 0 off, else only games rated this age or under */
+  char kids_salt[32];    /* the PIN, salted and hashed (kids.c); never sent by the API */
+  char kids_hash[72];
 } settings_t;
 
 void settings_load(void);
@@ -24,3 +27,7 @@ void settings_set(const settings_t *s);
 void settings_to_json(const settings_t *s, sbuf_t *out);
 /* Applies the fields present in a JSON object; returns an error message or NULL. */
 const char *settings_apply_json(settings_t *s, const char *json);
+/* Same, for settings.json itself: also reads the Kids mode fields, which the API can't set. */
+const char *settings_load_json(settings_t *s, const char *json);
+/* For the API: everything but the PIN hash. */
+void settings_to_public_json(const settings_t *s, sbuf_t *out);

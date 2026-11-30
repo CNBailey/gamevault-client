@@ -14,6 +14,7 @@
 #include "http_client.h"
 #include "json.h"
 #include "platform.h"
+#include "kids.h"
 #include "settings.h"
 
 #define CHUNK ((int64_t)64 << 20)
@@ -721,6 +722,15 @@ int downloads_add(int64_t game_id, const char *files_json, const char *replace_p
   }
   const char *kind = json_str(files, "kind", "");
   const char *platform = json_str(game, "platform", "PS5");
+  if (kids_age()) {
+    jval_t *ma = json_get(game, "minAge");
+    int min_age = ma && ma->type == J_NUM ? (int)ma->n : -1;
+    if (!kids_allows(min_age)) {
+      if (min_age < 0) snprintf(err, errlen, "Kids mode is on and this game has no age rating");
+      else snprintf(err, errlen, "Kids mode is on: this game is rated %d+", min_age);
+      goto out;
+    }
+  }
   if (!strcmp(kind, "ps4-folder")) {
     snprintf(err, errlen, "PS4 folder dumps can't be installed over the network. Make a .pkg of it first.");
     goto out;

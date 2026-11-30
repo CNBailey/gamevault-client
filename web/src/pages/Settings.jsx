@@ -181,6 +181,19 @@ export function Settings({ state, refresh, notify, loadGames, onKeys, games }) {
 
   if (keyTest) return <KeyTest onClose={() => setKeyTest(false)} />;
 
+  if (state.settings.kidsAge > 0) {
+    return (
+      <div class="stack settings">
+        <h1 class="page-title">Settings</h1>
+        <section class="panel stack">
+          <h2>Kids mode is on</h2>
+          <p>Only games rated {state.settings.kidsAge} and under are shown, and settings are locked.</p>
+          <p class="muted small">To change settings or switch Kids mode off, open the GameVault app on the PS5, go to Settings and enter the PIN.</p>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div class="stack settings">
       <h1 class="page-title">Settings</h1>
