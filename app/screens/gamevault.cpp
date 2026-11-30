@@ -1607,7 +1607,25 @@ class GameVault final : public app::Concept
         } go = none;
     };
 
+    // The button for the game page, with a firmware warning added: a game that asks for
+    // newer firmware than this PS5's often runs anyway (with a backport, or because the
+    // number is stricter than the game), so it's information, never a block.
     MainAction main_action(const Game &g) const
+    {
+        MainAction a = main_action_base(g);
+        const std::string fw = detail_["requiredFirmware"].str(g.required_fw);
+        if (g.platform == "PS5" && !fw.empty() && !state_.firmware.empty() && fw_compare(fw, state_.firmware) > 0 &&
+            status_of(g, state_).status != Status::downloaded)
+        {
+            const std::string warn = "Asks for firmware " + fw + " (this PS5: " + state_.firmware + "); it may not start.";
+            a.note = a.note.empty() ? warn : warn + " " + a.note;
+            if (a.note_color.r == kMuted.r && a.note_color.g == kMuted.g && a.note_color.b == kMuted.b)
+                a.note_color = Color::rgb(0xF5D58A);
+        }
+        return a;
+    }
+
+    MainAction main_action_base(const Game &g) const
     {
         MainAction a;
         GameStatus st = status_of(g, state_);
@@ -1629,8 +1647,6 @@ class GameVault final : public app::Concept
         }
         const double free = free_on(drive);
         const double need = static_cast<double>(g.size);
-        const std::string fw = detail_["requiredFirmware"].str(g.required_fw);
-        const bool incompatible = !ps4 && !fw.empty() && !state_.firmware.empty() && fw_compare(fw, state_.firmware) > 0;
         const bool folder_ps4 = detail_files_["kind"].str() == "ps4-folder";
         const int pct = st.job && st.job->total > 0 ? static_cast<int>(st.job->done * 100 / st.job->total) : 0;
         a.note_color = kMuted;
@@ -1674,16 +1690,6 @@ class GameVault final : public app::Concept
             a.ink = Color::rgb(0xFFB4B4);
             a.enabled = false;
             a.note = "This PS4 game is a folder dump; the PS5 installs PS4 games only from .pkg files.";
-            a.note_color = Color::rgb(0xFFB4B4);
-            return a;
-        }
-        if (incompatible)
-        {
-            a.label = "Needs firmware " + fw;
-            a.fill = Color::rgb(0xF07A7A, 0.14f);
-            a.ink = Color::rgb(0xFFB4B4);
-            a.enabled = false;
-            a.note = "This version needs firmware " + fw + " or later; this PS5 is on " + state_.firmware + ".";
             a.note_color = Color::rgb(0xFFB4B4);
             return a;
         }

@@ -25,7 +25,7 @@ for i, name in enumerate(NAMES, 1):
         'id': i, 'title': name, 'platform': 'PS4' if i % 5 == 0 else 'PS5',
         'titleId': f'PPSA{10000 + i}', 'version': '01.002.000', 'cover': f'/media/cover-{i}.png',
         'sizeBytes': (i * 7919 % 90 + 4) * 1_000_000_000, 'addedAt': f'2026-11-{i % 28 + 1:02d}',
-        'releaseDate': f'20{18 + i % 8}-0{i % 9 + 1}-1{i % 9}', 'requiredFirmware': None,
+        'releaseDate': f'20{18 + i % 8}-0{i % 9 + 1}-1{i % 9}', 'requiredFirmware': '13.60' if i % 2 == 0 else None,
         'favourite': i in (2, 5), 'year': 2018 + i % 8,
     })
 
@@ -70,6 +70,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.dumps(body).encode()
         self.send_response(200)
         self.send_header('Content-Type', kind)
+        self.send_header('Access-Control-Allow-Origin', '*')  # the PS5's web page reads it from another address
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)

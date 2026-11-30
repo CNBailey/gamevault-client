@@ -100,10 +100,6 @@ export function Details({ id, state, api, games, setGames, notify, onKeys, refre
     button = <button class="big blocked" disabled><Icon d={ICONS.stop} size={28} />Can't install</button>;
     note = 'This PS4 game is a folder dump. The PS5 can only install PS4 games from .pkg files.';
     noteClass = 'bad-text';
-  } else if (incompatible) {
-    button = <button class="big blocked" disabled><Icon d={ICONS.stop} size={28} />Needs firmware {fwNeeded}</button>;
-    note = `This version needs firmware ${fwNeeded} or later; this PS5 is on ${state.firmware}.`;
-    noteClass = 'bad-text';
   } else if (tooLarge) {
     button = <button class="big blocked" onClick={() => go('storage')} data-autofocus><Icon d={ICONS.stop} size={28} />Too large</button>;
     note = `Needs ${formatBytes(needed)}; ${space.drive.label} has ${formatBytes(space.free)} free. Free up space in Storage${targets.length > 1 && !ps4Install ? ', or change the drive with □' : ''}.`;
@@ -120,6 +116,13 @@ export function Details({ id, state, api, games, setGames, notify, onKeys, refre
       : isPs4 ? `The PS5 installs PS4 games itself, to the drive set in its Storage settings (Installation location). ${space ? `${formatBytes(space.free)} free on the internal SSD.` : ''}`
         : `Fits on ${space ? space.drive.label : 'the drive'}: ${space ? formatBytes(space.free) : '—'} free, ${formatBytes(needed)} needed.`;
     if (st.status === 'failed') noteClass = 'bad-text';
+  }
+  // Newer firmware than this PS5's: a warning only. Such games often run anyway (with a
+  // backport, or because the number is stricter than the game), so the button stays.
+  if (incompatible && st.status !== 'downloaded') {
+    const warn = `Asks for firmware ${fwNeeded} (this PS5: ${state.firmware}); it may not start.`;
+    note = note ? `${warn} ${note}` : warn;
+    if (!noteClass || noteClass === 'muted') noteClass = 'warn-text';
   }
 
   const backdrop = api.media(game.backdrop);
@@ -164,7 +167,7 @@ export function Details({ id, state, api, games, setGames, notify, onKeys, refre
           {targets.length > 1 && <div class="muted small">change: □</div>}
         </button>
         <div class="panel fact"><div class="muted">Version on NAS</div><b>{game.version ? `v${game.version}` : '—'}</b><div class="muted small">{st.installed ? `On PS5: v${st.installed.version || '?'}` : 'Not on this PS5'}</div></div>
-        <div class="panel fact"><div class="muted">Needs firmware</div><b class={incompatible ? 'bad-text' : ''}>{fwNeeded || '—'}</b><div class="muted small">{isPs4 ? 'PS4 system version' : `This PS5: ${state.firmware || '?'}${fwNeeded && !incompatible ? ' ✓' : ''}`}</div></div>
+        <div class="panel fact"><div class="muted">Needs firmware</div><b class={incompatible ? 'warn-text' : ''}>{fwNeeded || '—'}</b><div class="muted small">{isPs4 ? 'PS4 system version' : `This PS5: ${state.firmware || '?'}${fwNeeded && !incompatible ? ' ✓' : ''}`}</div></div>
       </div>
 
       {space && !ps4Install && (
