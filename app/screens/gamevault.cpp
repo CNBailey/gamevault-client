@@ -582,8 +582,11 @@ class GameVault final : public app::Concept
             return;
         }
 
-        if (!details_open_ && (input.is_pressed(Action::page_next) || input.is_pressed(Action::page_prev)))
+        if (input.is_pressed(Action::page_next) || input.is_pressed(Action::page_prev))
         {
+            // From a game's page too: it closes, and you're on the next section along.
+            if (details_open_)
+                close_details();
             const int step = input.is_pressed(Action::page_next) ? 1 : kSections - 1;
             section_ = static_cast<Section>((static_cast<int>(section_) + step) % kSections);
             feedback.play(audio::Cue::tab);
@@ -687,8 +690,7 @@ class GameVault final : public app::Concept
             {0.4f, action_bit(Action::back), Direction::none, nullptr},
             {0.4f, 0, Direction::down},
             {1.2f, 0, Direction::none, "details_info"},
-            {0.4f, action_bit(Action::back), Direction::none, nullptr},
-            {0.6f, action_bit(Action::page_next), Direction::none, nullptr},
+            {0.6f, action_bit(Action::page_next), Direction::none, nullptr}, // R1 straight from the game page
             {0.8f, 0, Direction::none, "downloads"},
             {0.4f, action_bit(Action::page_next), Direction::none, nullptr},
             {0.8f, 0, Direction::none, "storage"},
@@ -2922,6 +2924,7 @@ class GameVault final : public app::Concept
             if (g && detail_targets().size() > 1)
                 hints.push_back({ui::Button::square, "Change drive"});
             hints.push_back({ui::Button::l2, "More", ui::Button::r2});
+            hints.push_back({ui::Button::l1, "Section", ui::Button::r1});
             hints.push_back({ui::Button::circle, "Back"});
         }
         else
