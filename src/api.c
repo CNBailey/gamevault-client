@@ -161,9 +161,10 @@ static void api(const http_req_t *req, http_res_t *res) {
     if (s.kids_age > 0) { /* Kids mode: settings need the PIN ({"pin": "1234", ...}) */
       jval_t *b = json_parse(req->body);
       const char *pin = json_str(b, "pin", "");
-      bool ok = kids_unlock(pin, err, sizeof err);
-      json_free(b);
-      if (!ok) { res_error(res, 403, *pin ? err : "Kids mode is on: settings need the PIN"); return; }
+      const bool given = *pin != 0;
+      bool ok = given && kids_unlock(pin, err, sizeof err);
+      json_free(b); /* pin pointed into b */
+      if (!ok) { res_error(res, 403, given ? err : "Kids mode is on: settings need the PIN"); return; }
     }
     const char *e = settings_apply_json(&s, req->body);
     if (e) { res_error(res, 400, e); return; }
