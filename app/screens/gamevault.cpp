@@ -1187,8 +1187,10 @@ class GameVault final : public app::Concept
 
     static Color works_color(const std::string &works)
     {
-        return works == "yes" ? Color::rgb(0x3FCF8E) : works == "no" ? Color::rgb(0xF07A7A) : Color::rgb(0x9AA4B2);
+        return works == "yes" ? Color::rgb(0x3FCF8E) : works == "no" ? Color::rgb(0xF07A7A) : Color::rgb(0xF5B841);
     }
+
+    static Color works_ring(const std::string &works) { return works_color(works); }
 
     Game *find_game(std::int64_t id)
     {
@@ -1368,17 +1370,9 @@ class GameVault final : public app::Concept
         draw_cover(list, g, r, 12, 22);
         // Platform tag
         const float pw = f.semibold.measure(g.platform, 15) + 18;
-        list.rounded_rect({r.x + 10, r.y + 10, pw, 30}, 7, kBg.with_alpha(0.8f));
+        // The ring says whether it works on this PS5: green yes, yellow not tested, red no.
+        list.bordered_rect({r.x + 10, r.y + 10, pw, 30}, 7, kBg.with_alpha(0.8f), 3.0f, works_ring(g.works));
         ui::text(list, f.semibold, g.platform, r.x + 10 + pw / 2, r.y + 31, 15, kInk, Align::center, 1.0f);
-        if (!g.works.empty())
-        {
-            const bool bad = g.works == "no";
-            const char *label = works_label(g.works);
-            const float ww = f.semibold.measure(label, 15) + 18;
-            list.rounded_rect({r.x + 10, r.y + 46, ww, 30}, 7, bad ? Color::rgb(0x4A1A1A) : Color::rgb(0x123A2A));
-            ui::text(list, f.semibold, label, r.x + 10 + ww / 2, r.y + 67, 15, bad ? Color::rgb(0xF5A3A3) : Color::rgb(0x7FE0B0),
-                     Align::center);
-        }
         if (g.favourite)
             list.star(r.x + r.w - 26, r.y + r.h - 26, 13, kWarn);
         const GameStatus st = status_of(g, state_);
@@ -2096,7 +2090,7 @@ class GameVault final : public app::Concept
         const float tw = 1920 - tx - kMargin;
         float y = 240 + top;
         const float pw = f.semibold.measure(g->platform, 17) + 24;
-        list.rounded_rect({tx, y - 26, pw, 34}, 8, kBg.with_alpha(0.8f));
+        list.bordered_rect({tx, y - 26, pw, 34}, 8, kBg.with_alpha(0.8f), 3.0f, works_ring(g->works));
         ui::text(list, f.semibold, g->platform, tx + pw / 2, y - 3, 17, kInk, Align::center, 1.0f);
         std::string genres;
         for (const gv::Json &x : detail_["genres"].items())
@@ -2115,16 +2109,6 @@ class GameVault final : public app::Concept
             const float aw = f.semibold.measure(age, 17) + 24;
             list.bordered_rect({cx, y - 26, aw, 34}, 8, kBg.with_alpha(0.5f), 1.5f, kWhite.with_alpha(0.55f));
             ui::text(list, f.semibold, age, cx + aw / 2, y - 3, 17, kInk, Align::center);
-            cx += aw + 10;
-        }
-        if (!g->works.empty())
-        {
-            const char *label = works_label(g->works);
-            const float ww = f.semibold.measure(label, 17) + 24;
-            const bool bad = g->works == "no";
-            list.rounded_rect({cx, y - 26, ww, 34}, 8, bad ? Color::rgb(0x4A1A1A) : Color::rgb(0x123A2A));
-            ui::text(list, f.semibold, label, cx + ww / 2, y - 3, 17, bad ? Color::rgb(0xF5A3A3) : Color::rgb(0x7FE0B0),
-                     Align::center);
         }
         y += 74;
         const ui::ParagraphLines title = ui::paragraph_lines(f.display, g->title, 62, tw, 2);
