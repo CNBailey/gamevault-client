@@ -199,6 +199,7 @@ struct Game
     std::string title, platform, title_id, version, cover_url, added, release, required_fw;
     std::int64_t size = 0;
     bool favourite = false;
+    std::string works, works_note; // works: "yes", "no" or "" (not tested), marked on the server
     std::uint32_t cover = 0; // texture, 0 until loaded
     int cover_w = 0, cover_h = 0;
     bool cover_asked = false;
@@ -386,8 +387,9 @@ enum class Section
 constexpr int kSections = 4;
 constexpr const char *kSectionNames[kSections] = {"Library", "Downloads", "Storage", "Settings"};
 
-constexpr const char *kFilters[] = {"All", "PS5", "PS4", "On this PS5", "Not on this PS5", "Updates", "Favourites"};
-constexpr int kFilterCount = 7;
+constexpr const char *kFilters[] = {"All",     "PS5",        "PS4",        "On this PS5", "Not on this PS5",
+                                    "Updates", "Favourites", "Not tested", "Doesn't work"};
+constexpr int kFilterCount = 9;
 constexpr const char *kSorts[] = {"Title A–Z", "Date added", "Release date", "Size"};
 constexpr int kSortCount = 4;
 
@@ -866,6 +868,8 @@ class GameVault final : public app::Concept
             g.required_fw = x["requiredFirmware"].str();
             g.size = x["sizeBytes"].i64();
             g.favourite = x["favourite"].boolean();
+            g.works = x["works"].str();
+            g.works_note = x["worksNote"].str();
             next.push_back(std::move(g));
         }
         for (auto &kv : old)
@@ -1011,6 +1015,12 @@ class GameVault final : public app::Concept
             case 6:
                 keep = g.favourite;
                 break;
+            case 7:
+                keep = g.works.empty();
+                break;
+            case 8:
+                keep = g.works == "no";
+                break;
             default:
                 break;
             }
@@ -1138,6 +1148,46 @@ class GameVault final : public app::Concept
         });
         if (filter_ == 6)
             rows_dirty_ = true;
+    }
+
+    // Not tested -> Works -> Doesn't work -> Not tested. Saved on the server; a note typed there is kept.
+    void cycle_works(app::Feedback &feedback)
+    {
+        Game *g = details_open_ ? find_game(detail_id_) : focused_game();
+        if (!g || server().empty())
+            return;
+        const std::string before = g->works;
+        g->works = before.empty() ? "yes" : before == "yes" ? "no" : "";
+        if (g->works.empty())
+            g->works_note.clear();
+        feedback.play(audio::Cue::toggle);
+        const std::string url = server() + "/api/v1/games/" + std::to_string(g->id) + "/works";
+        const std::string body = g->works.empty() ? "{\"works\":null}" : "{\"works\":\"" + g->works + "\"}";
+        const std::int64_t id = g->id;
+        api_.run([this, url, body, id, before] {
+            gv::HttpResult r = gv::http("PUT", url, body, 10);
+            api_.post([this, r, id, before] {
+                if (r.ok())
+                    return;
+                if (Game *again = find_game(id))
+                    again->works = before;
+                toast(r.status == 404 ? std::string("Update the GameVault server to mark games as working")
+                                      : "Couldn't save: " + r.error,
+                      true);
+            });
+        });
+        if (filter_ == 7 || filter_ == 8)
+            rows_dirty_ = true;
+    }
+
+    static const char *works_label(const std::string &works)
+    {
+        return works == "yes" ? "Works" : works == "no" ? "Doesn't work" : "Not tested";
+    }
+
+    static Color works_color(const std::string &works)
+    {
+        return works == "yes" ? Color::rgb(0x3FCF8E) : works == "no" ? Color::rgb(0xF07A7A) : Color::rgb(0x9AA4B2);
     }
 
     Game *find_game(std::int64_t id)
@@ -1320,6 +1370,15 @@ class GameVault final : public app::Concept
         const float pw = f.semibold.measure(g.platform, 15) + 18;
         list.rounded_rect({r.x + 10, r.y + 10, pw, 30}, 7, kBg.with_alpha(0.8f));
         ui::text(list, f.semibold, g.platform, r.x + 10 + pw / 2, r.y + 31, 15, kInk, Align::center, 1.0f);
+        if (!g.works.empty())
+        {
+            const bool bad = g.works == "no";
+            const char *label = works_label(g.works);
+            const float ww = f.semibold.measure(label, 15) + 18;
+            list.rounded_rect({r.x + 10, r.y + 46, ww, 30}, 7, bad ? Color::rgb(0x4A1A1A) : Color::rgb(0x123A2A));
+            ui::text(list, f.semibold, label, r.x + 10 + ww / 2, r.y + 67, 15, bad ? Color::rgb(0xF5A3A3) : Color::rgb(0x7FE0B0),
+                     Align::center);
+        }
         if (g.favourite)
             list.star(r.x + r.w - 26, r.y + r.h - 26, 13, kWarn);
         const GameStatus st = status_of(g, state_);
@@ -1348,6 +1407,7 @@ class GameVault final : public app::Concept
         {
             main,
             favourite,
+            works,
             remove,
             drive,
         } kind;
@@ -1737,7 +1797,7 @@ class GameVault final : public app::Concept
 
     std::vector<DetailButton::Kind> detail_buttons(const Game &g) const
     {
-        std::vector<DetailButton::Kind> b{DetailButton::main, DetailButton::favourite};
+        std::vector<DetailButton::Kind> b{DetailButton::main, DetailButton::favourite, DetailButton::works};
         const GameStatus st = status_of(g, state_);
         if (detail_targets().size() > 1 && st.status != Status::downloaded)
             b.push_back(DetailButton::drive);
@@ -1859,6 +1919,9 @@ class GameVault final : public app::Concept
         {
         case DetailButton::favourite:
             toggle_favourite(feedback);
+            break;
+        case DetailButton::works:
+            cycle_works(feedback);
             break;
         case DetailButton::drive:
             cycle_drive(feedback);
@@ -2052,6 +2115,16 @@ class GameVault final : public app::Concept
             const float aw = f.semibold.measure(age, 17) + 24;
             list.bordered_rect({cx, y - 26, aw, 34}, 8, kBg.with_alpha(0.5f), 1.5f, kWhite.with_alpha(0.55f));
             ui::text(list, f.semibold, age, cx + aw / 2, y - 3, 17, kInk, Align::center);
+            cx += aw + 10;
+        }
+        if (!g->works.empty())
+        {
+            const char *label = works_label(g->works);
+            const float ww = f.semibold.measure(label, 17) + 24;
+            const bool bad = g->works == "no";
+            list.rounded_rect({cx, y - 26, ww, 34}, 8, bad ? Color::rgb(0x4A1A1A) : Color::rgb(0x123A2A));
+            ui::text(list, f.semibold, label, cx + ww / 2, y - 3, 17, bad ? Color::rgb(0xF5A3A3) : Color::rgb(0x7FE0B0),
+                     Align::center);
         }
         y += 74;
         const ui::ParagraphLines title = ui::paragraph_lines(f.display, g->title, 62, tw, 2);
@@ -2104,6 +2177,10 @@ class GameVault final : public app::Concept
                 label = "Favourite";
                 w = f.semibold.measure(label, 24) + 82;
                 break;
+            case DetailButton::works:
+                label = works_label(g->works);
+                w = f.semibold.measure(label, 24) + 82;
+                break;
             case DetailButton::drive:
                 label = detail_ps4() && detail_drive() == "internal" ? std::string("Save to: Install on PS5")
                                                                     : std::string("Save to: ") + drive_name(detail_drive());
@@ -2129,12 +2206,30 @@ class GameVault final : public app::Concept
                 list.star(r.x + 34, r.y + 38, 13, kWarn, g->favourite ? 0.0f : 2.5f);
                 ui::text(list, f.semibold, label, r.x + 58, r.y + 47, 24, ink);
             }
+            else if (buttons[i] == DetailButton::works)
+            {
+                const Color c = works_color(g->works);
+                if (g->works.empty())
+                    list.bordered_rect({r.x + 24, r.y + 28, 20, 20}, 10, Color::rgb(0, 0.0f), 2.5f, c);
+                else
+                    list.rounded_rect({r.x + 24, r.y + 28, 20, 20}, 10, c);
+                ui::text(list, f.semibold, label, r.x + 58, r.y + 47, 24, ink);
+            }
             else
                 ui::text(list, f.semibold, label, r.x + r.w / 2, r.y + 48, buttons[i] == DetailButton::main ? 26 : 24, ink,
                          Align::center);
             bx += w + 18;
         }
-        ui::text(list, f.regular, fit(f.regular, a.note, 21, tw), tx, by + 116, 21, a.note_color);
+        const bool works_focus = detail_row_ == row_actions && detail_focus_ < static_cast<int>(buttons.size()) &&
+                                 buttons[static_cast<std::size_t>(detail_focus_)] == DetailButton::works;
+        if (works_focus)
+        {
+            const std::string note = g->works_note.empty() ? std::string("Does it run on this PS5? Press X to mark it: Not tested, Works, Doesn't work.")
+                                                           : "Note: " + g->works_note;
+            ui::text(list, f.regular, fit(f.regular, note, 21, tw), tx, by + 116, 21, kInk2);
+        }
+        else
+            ui::text(list, f.regular, fit(f.regular, a.note, 21, tw), tx, by + 116, 21, a.note_color);
 
         // Trailer and screenshots
         const int count = media_count();
@@ -2186,6 +2281,8 @@ class GameVault final : public app::Concept
             {"Title ID", g->title_id},
             {"Version on NAS", g->version.empty() ? "" : "v" + g->version},
             {"On this PS5", on_ps5},
+            {"Tested", g->works.empty() ? std::string("Not tested")
+                                        : std::string(works_label(g->works)) + (g->works_note.empty() ? "" : " · " + g->works_note)},
             {"Needs firmware", fw_need.empty() ? "" : fw_need + (state_.firmware.empty() ? "" : " (this PS5: " + state_.firmware + ")")},
         };
         std::string critic = detail_["criticScore"].is_null() ? "" : detail_["criticScore"].str() + " / 100";

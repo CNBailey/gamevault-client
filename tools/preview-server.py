@@ -27,6 +27,7 @@ for i, name in enumerate(NAMES, 1):
         'sizeBytes': (i * 7919 % 90 + 4) * 1_000_000_000, 'addedAt': f'2026-11-{i % 28 + 1:02d}',
         'releaseDate': f'20{18 + i % 8}-0{i % 9 + 1}-1{i % 9}', 'requiredFirmware': '13.60' if i % 2 == 0 else None,
         'favourite': i in (2, 5), 'year': 2018 + i % 8,
+        'works': {1: 'no', 2: 'yes', 3: 'yes'}.get(i), 'worksNote': 'Black screen after the logo' if i == 1 else None,
     })
 
 
