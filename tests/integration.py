@@ -397,6 +397,33 @@ try:
     with urllib.request.urlopen(f'http://127.0.0.1:{port}/') as r:
         check('interface served', r.status == 200 and 'text/html' in r.headers['Content-Type'])
 
+    # After a reboot an autostart tool loads the first .elf it was given; when an update
+    # has saved a newer one next to the tile, GameVault hands over to it.
+    stop()
+    newer = b'\x7fELF' + os.urandom(4096)
+    open(os.path.join(tile, 'gamevault.elf'), 'wb').write(newer)
+    open(os.path.join(tile, 'gamevault.version'), 'w').write('99.0.0')
+    loader = socket.socket()
+    loader.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    loader.bind(('127.0.0.1', 0))
+    loader.listen(1)
+    loader.settimeout(10)
+    env['GV_LOADER_PORT'] = str(loader.getsockname()[1])
+    proc = subprocess.Popen([BIN], env=env, stdout=open(os.path.join(WORK, 'log.txt'), 'a'), stderr=subprocess.STDOUT)
+    conn, _ = loader.accept()
+    got = b''
+    while True:
+        b = conn.recv(65536)
+        if not b:
+            break
+        got += b
+    conn.close()
+    check('old copy hands over to the newer saved one', got == newer and proc.wait(5) == 0)
+    # Straight after (the newer copy didn't start): it carries on rather than looping.
+    start()
+    check('no second handover to the same version', proc.poll() is None and call('GET', '/api/state')[0] == 200)
+    loader.close()
+
     print(f'\n{passed} checks passed')
 finally:
     if proc and proc.poll() is None:

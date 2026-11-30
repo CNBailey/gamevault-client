@@ -55,6 +55,8 @@ int main(void) {
   snprintf(url, sizeof url, "http://127.0.0.1:%d/?tv=1", port);
 
   mkdir_p(platform_data_dir());
+  /* An autostart tool may have loaded an old copy: run the newest one instead. */
+  tile_start_newest();
   settings_load();
   console_init();
 

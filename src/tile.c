@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <zlib.h>
@@ -412,7 +413,9 @@ void tile_open_later(const char *url) {
 /* ---- restarting with a newer version ------------------------------------------------- */
 
 static int send_to_loader(const char *path, char *err, size_t errlen) {
-  static const int ports[] = { 9021, 9027, 0 };
+  int ports[] = { 9021, 9027, 0 };
+  const char *test_port = getenv("GV_LOADER_PORT"); /* tests only */
+  if (test_port && *test_port) { ports[0] = atoi(test_port); ports[1] = 0; }
   size_t len = 0;
   char *elf = read_file(path, &len);
   if (!elf) { snprintf(err, errlen, "The new version isn't on the PS5 yet"); return -1; }
@@ -441,6 +444,46 @@ static int send_to_loader(const char *path, char *err, size_t errlen) {
   free(elf);
   if (off != len) { snprintf(err, errlen, "The ELF loader stopped reading"); return -1; }
   return 0;
+}
+
+/*
+ * Autostart tools keep loading the .elf they were first given, so after a reboot the
+ * PS5 went back to that version even when the app had updated GameVault since. The
+ * update saves the new copy next to the tile; when an older copy starts, it hands over
+ * to that one and exits. A marker stops it handing over twice to the same version in a
+ * row (if that copy didn't take, this one keeps running).
+ */
+void tile_start_newest(void) {
+  if (!strcmp(GV_VERSION, "dev")) return;
+  read_elf_version();
+  char version[32];
+  pthread_mutex_lock(&lock);
+  snprintf(version, sizeof version, "%s", elf_version);
+  pthread_mutex_unlock(&lock);
+  if (!newer_than_running(version)) return;
+
+  char elf[700], mark[700], err[200];
+  real_path("/gamevault.elf", elf, sizeof elf);
+  snprintf(mark, sizeof mark, "%s/handover.txt", platform_data_dir());
+  char *last = read_file(mark, NULL);
+  char last_version[32] = "";
+  long long last_at = 0;
+  if (last) sscanf(last, "%31s %lld", last_version, &last_at);
+  free(last);
+  long long now = (long long)time(NULL);
+  if (!strcmp(last_version, version) && now - last_at >= 0 && now - last_at < 120) {
+    log_msg("GameVault %s is saved on the PS5 but didn't start just now; carrying on as %s", version, GV_VERSION);
+    return;
+  }
+  char line[64];
+  int n = snprintf(line, sizeof line, "%s %lld\n", version, now);
+  write_file_atomic(mark, line, (size_t)n);
+  log_msg("this is GameVault %s; starting the newer %s that an update saved", GV_VERSION, version);
+  if (send_to_loader(elf, err, sizeof err)) {
+    log_msg("could not start GameVault %s: %s; carrying on as %s", version, err, GV_VERSION);
+    return;
+  }
+  _exit(0);
 }
 
 int tile_update_now(char *err, size_t errlen) {

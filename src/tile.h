@@ -8,6 +8,9 @@
 #define TILE_TITLE_ID "PPSA99688"
 #define TILE_DIR "/data/homebrew/" TILE_TITLE_ID
 
+/* At start-up: if an update saved a newer GameVault on the PS5, start that one and exit.
+   Returns when this copy should keep running. */
+void tile_start_newest(void);
 /* Puts the tile's app folder in place and starts the update check. */
 void tile_init(void);
 /* {installed, path, elfVersion, latestVersion, updateAvailable, updateReady, checkError, checkedAt} */
