@@ -1108,6 +1108,39 @@ class GameVault final : public app::Concept
         });
     }
 
+    // Deleting a game can take a while (a big folder): it shows at the bottom until it's done.
+    bool is_deleting(const std::string &path) const
+    {
+        for (const auto &d : deleting_)
+            if (d.first == path)
+                return true;
+        return false;
+    }
+
+    void delete_installed(const std::string &path, const std::string &title)
+    {
+        if (is_deleting(path))
+            return;
+        deleting_.emplace_back(path, title);
+        api_.run([this, path, title] {
+            gv::HttpResult r = gv::http("DELETE", std::string(kService) + "/api/installed?path=" + gv::url_encode(path), {}, 900);
+            gv::HttpResult s = gv::http("GET", std::string(kService) + "/api/state", {}, 5);
+            api_.post([this, r, s, path, title] {
+                for (auto it = deleting_.begin(); it != deleting_.end(); ++it)
+                    if (it->first == path)
+                    {
+                        deleting_.erase(it);
+                        break;
+                    }
+                if (r.ok())
+                    toast("Deleted " + title);
+                else
+                    toast(r.error.empty() ? "GameVault didn't answer while deleting " + title : r.error, true);
+                apply_state(s);
+            });
+        });
+    }
+
     void save_setting(const std::string &key, const std::string &json_value)
     {
         // In Kids mode the service wants the PIN with every change.
@@ -2081,11 +2114,11 @@ class GameVault final : public app::Concept
             break;
         case DetailButton::remove: {
             const GameStatus st = status_of(*g, state_);
-            if (!st.installed)
+            if (!st.installed || is_deleting(st.installed->path))
                 break;
             const std::string path = st.installed->path, title = g->title;
             ask("Delete " + title + " (" + format_bytes(st.installed->size) + ") from this PS5? The copy on your NAS stays.",
-                [this, path, title] { act("DELETE", "/api/installed?path=" + gv::url_encode(path), "", "Deleted " + title); });
+                [this, path, title] { delete_installed(path, title); });
             break;
         }
         case DetailButton::main: {
@@ -2331,7 +2364,9 @@ class GameVault final : public app::Concept
             case DetailButton::remove:
                 {
                     const GameStatus gs = status_of(*g, state_);
-                    label = gs.installed && gs.installed->kind == "ps4-pkg" ? "Delete .pkg from USB" : "Delete from PS5";
+                    label = gs.installed && is_deleting(gs.installed->path) ? "Deleting..."
+                            : gs.installed && gs.installed->kind == "ps4-pkg" ? "Delete .pkg from USB"
+                                                                              : "Delete from PS5";
                 }
                 w = f.semibold.measure(label, 24) + 56;
                 break;
@@ -2626,8 +2661,10 @@ class GameVault final : public app::Concept
             return;
         }
         const std::string path = it.path, title = it.title.empty() ? it.title_id : it.title;
+        if (is_deleting(path))
+            return;
         ask("Delete " + title + " (" + format_bytes(it.size) + ") from this PS5? The copy on your NAS stays.",
-            [this, path, title] { act("DELETE", "/api/installed?path=" + gv::url_encode(path), "", "Deleted " + title); });
+            [this, path, title] { delete_installed(path, title); });
     }
 
     std::vector<Installed> sorted_installed() const
@@ -2694,7 +2731,14 @@ class GameVault final : public app::Concept
             const std::string kind = it.kind == "image" ? "exFAT image" : it.kind == "folder" ? "Folder" : "Installed PS4 game";
             ui::text(list, f.regular, it.title_id + (it.version.empty() ? "" : " · v" + it.version) + " · " + kind + " · " + drive_name(it.drive),
                      r.x + 22, r.y + 60, 17, kMuted);
-            ui::text(list, f.semibold, format_bytes(it.size), r.x + r.w - 22, r.y + 46, 22, kInk2, Align::right);
+            if (is_deleting(it.path))
+            {
+                const float tw = f.semibold.measure("Deleting...", 22);
+                ui::text(list, f.semibold, "Deleting...", r.x + r.w - 22, r.y + 46, 22, kWarn, Align::right);
+                draw_spinner(list, r.x + r.w - 22 - tw - 22, r.y + 39, 10, kWarn);
+            }
+            else
+                ui::text(list, f.semibold, format_bytes(it.size), r.x + r.w - 22, r.y + 46, 22, kInk2, Align::right);
         }
         list.pop_clip();
     }
@@ -3109,6 +3153,21 @@ class GameVault final : public app::Concept
         ui::text(list, f.regular, text, 1920 - kMargin, 74, 21, kInk2, Align::right);
     }
 
+    // Eight dots round a circle, the bright one going round.
+    void draw_spinner(gfx::DrawList &list, float cx, float cy, float radius, Color c) const
+    {
+        const int lead = static_cast<int>(clock_ * 12.0f) % 8;
+        for (int i = 0; i < 8; ++i)
+        {
+            const float a = static_cast<float>(i) * 0.785398f;
+            const int age = (lead - i + 8) % 8; // 0: the leading dot
+            const float alpha = 1.0f - static_cast<float>(age) * 0.11f;
+            const float dot = 2.6f - static_cast<float>(age) * 0.15f;
+            list.rounded_rect({cx + std::cos(a) * radius - dot, cy + std::sin(a) * radius - dot, dot * 2, dot * 2}, dot,
+                              c.with_alpha(alpha));
+        }
+    }
+
     // The footer's right side: free space on each drive, and what's downloading.
     // (It was a panel beside the library; down here the grid gets two more columns.)
     void draw_status_strip(gfx::DrawList &list) const
@@ -3117,7 +3176,22 @@ class GameVault final : public app::Concept
         constexpr float cy = 1010.0f;
         float x = 1920 - kMargin;
 
-        // Downloads, rightmost
+        // A delete in progress, rightmost: a spinner and the game's name
+        if (!deleting_.empty())
+        {
+            std::string line = "Deleting " + fit(f.semibold, deleting_.front().second, 20, 320) + "...";
+            if (deleting_.size() > 1)
+                line += " (+" + std::to_string(deleting_.size() - 1) + ")";
+            x -= f.semibold.measure(line, 20);
+            ui::text(list, f.semibold, line, x, cy + 7, 20, kWarn);
+            x -= 26;
+            draw_spinner(list, x + 4, cy, 10, kWarn);
+            x -= 28;
+            list.rounded_rect({x, cy - 16, 2, 32}, 1, kLine);
+            x -= 28;
+        }
+
+        // Downloads
         const Job *current = nullptr;
         int waiting = 0;
         for (const Job &j : state_.jobs)
@@ -3154,7 +3228,7 @@ class GameVault final : public app::Concept
             list.line(x + 2, cy + bob, x + 9, cy + 7 + bob, 3, kAccent);
             list.line(x + 16, cy + bob, x + 9, cy + 7 + bob, 3, kAccent);
         }
-        else
+        else if (deleting_.empty())
         {
             const char *idle = "Nothing downloading";
             x -= f.regular.measure(idle, 19);
@@ -3558,6 +3632,7 @@ class GameVault final : public app::Concept
 
     ServiceState state_;
     std::map<std::string, Badge> badges_;
+    std::vector<std::pair<std::string, std::string>> deleting_; // path, title: deletes still running
     // Kids mode
     PinStep pin_step_ = PinStep::none;
     std::string pin_, first_pin_, pin_error_;
