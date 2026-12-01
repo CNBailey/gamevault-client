@@ -243,6 +243,8 @@ struct ServiceState
     std::vector<Job> jobs;
     // tile / updates
     bool update_ready = false;
+    std::string check_error; // the last update check's problem, if any
+    std::int64_t checked_at = 0;
     std::string elf_version, latest_version;
 };
 
@@ -294,6 +296,8 @@ ServiceState parse_state(const gv::Json &j)
     s.update_ready = tile["updateReady"].boolean();
     s.elf_version = tile["elfVersion"].str();
     s.latest_version = tile["latestVersion"].str();
+    s.check_error = tile["checkError"].str();
+    s.checked_at = tile["checkedAt"].i64();
     return s;
 }
 
@@ -767,6 +771,7 @@ class GameVault final : public app::Concept
             return;
         since_state_ += dt;
         since_games_ += dt;
+        follow_update_check(dt);
         if (!state_busy_ && since_state_ > (state_.loaded ? 1.5f : 3.0f))
             refresh_state();
         if (state_.loaded && !server().empty() && !games_busy_ &&
@@ -1106,6 +1111,57 @@ class GameVault final : public app::Concept
                 apply_state(s);
             });
         });
+    }
+
+    // ---- Check for updates (Settings) ------------------------------------------------
+    // The server asks GitHub straight away, then the service asks the server and downloads a
+    // newer GameVault; the state's checkedAt moving on says the service has finished.
+
+    void start_update_check(app::Feedback &feedback)
+    {
+        checking_updates_ = true;
+        check_before_ = state_.checked_at;
+        check_clock_ = 0.0f;
+        feedback.play(audio::Cue::select);
+        const std::string base = server();
+        api_.run([this, base] {
+            if (!base.empty())
+                gv::http("POST", base + "/api/v1/client/check", {}, 30); // an older server just says 404
+            gv::http("POST", std::string(kService) + "/api/update-check", {}, 10);
+        });
+    }
+
+    // Called with each state refresh.
+    void follow_update_check(float dt)
+    {
+        if (!checking_updates_)
+            return;
+        check_clock_ += dt;
+        // checkedAt moves when the server has answered; a newer version is then still downloading
+        const std::string &latest = state_.latest_version;
+        const bool downloading = !latest.empty() && latest != state_.version && latest != state_.elf_version;
+        const bool done = state_.checked_at > check_before_ && (!downloading || !state_.check_error.empty());
+        if (!done && check_clock_ < 120.0f)
+            return;
+        checking_updates_ = false;
+        if (state_.update_ready)
+            offer_update();
+        else if (!done)
+            toast("Still checking for updates: Settings shows Update GameVault when the new version is ready.", true);
+        else if (!state_.check_error.empty())
+            toast("Couldn't check for updates: " + state_.check_error, true);
+        else
+            toast("GameVault is up to date (version " + state_.version + ")");
+    }
+
+    void offer_update()
+    {
+        ask("Version " + state_.elf_version + " is ready. Restart GameVault as version " + state_.elf_version +
+                " now? A download in progress pauses for a moment and carries on.",
+            [this] {
+                toast("Restarting GameVault...");
+                act("POST", "/api/update", "", "", 10);
+            });
     }
 
     // Deleting a game can take a while (a big folder): it shows at the bottom until it's done.
@@ -2750,8 +2806,7 @@ class GameVault final : public app::Concept
         std::vector<SettingRow> rows{SettingRow::server,     SettingRow::test,       SettingRow::drive,
                                      SettingRow::ps4_drive,  SettingRow::connections, SettingRow::speed_test, SettingRow::play_limit,
                                      SettingRow::notify,     SettingRow::check_files, SettingRow::kids};
-        if (state_.update_ready)
-            rows.push_back(SettingRow::update);
+        rows.push_back(SettingRow::update);
         rows.push_back(SettingRow::stop);
         return rows;
     }
@@ -2930,12 +2985,12 @@ class GameVault final : public app::Concept
             }
             break;
         case SettingRow::update:
-            if (confirm)
-                ask("Restart GameVault as version " + state_.elf_version + "? A download in progress pauses for a moment and carries on.",
-                    [this] {
-                        toast("Restarting GameVault...");
-                        act("POST", "/api/update", "", "", 10);
-                    });
+            if (!confirm || checking_updates_)
+                break;
+            if (state_.update_ready)
+                offer_update();
+            else
+                start_update_check(feedback);
             break;
         case SettingRow::stop:
             if (confirm)
@@ -3045,8 +3100,10 @@ class GameVault final : public app::Concept
                 help = "✕";
                 break;
             case SettingRow::update:
-                label = "Update GameVault";
-                value = "Version " + state_.elf_version + " is ready (this is " + state_.version + ")";
+                label = state_.update_ready ? "Update GameVault" : "Check for updates";
+                value = checking_updates_    ? std::string("Checking...")
+                        : state_.update_ready ? "Version " + state_.elf_version + " is ready (this is " + state_.version + ")"
+                                              : "This is version " + state_.version;
                 help = "✕";
                 break;
             case SettingRow::stop:
@@ -3057,8 +3114,10 @@ class GameVault final : public app::Concept
             }
             ui::text(list, f.semibold, label, r.x + 28, r.y + 45, 24, kInk);
             Color vc = rows[i] == SettingRow::test ? (test_good_ ? Color::rgb(0x8BE5B5) : kInk2) : kInk2;
-            if (rows[i] == SettingRow::update)
+            if (rows[i] == SettingRow::update && state_.update_ready)
                 vc = kAccent2;
+            if (rows[i] == SettingRow::update && checking_updates_)
+                draw_spinner(list, r.x + r.w - 28 - f.regular.measure("Checking...", 22) - 24, r.y + 38, 10, kInk2);
             float vx = r.x + r.w - 28;
             if (arrows)
             {
@@ -3632,6 +3691,9 @@ class GameVault final : public app::Concept
 
     ServiceState state_;
     std::map<std::string, Badge> badges_;
+    bool checking_updates_ = false;
+    std::int64_t check_before_ = 0;
+    float check_clock_ = 0.0f;
     std::vector<std::pair<std::string, std::string>> deleting_; // path, title: deletes still running
     // Kids mode
     PinStep pin_step_ = PinStep::none;
