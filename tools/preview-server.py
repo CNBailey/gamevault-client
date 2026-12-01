@@ -9,6 +9,7 @@ screenshots (plain colours and shapes, no real artwork), so
 import http.server
 import io
 import json
+import os
 import random
 import sys
 
@@ -83,6 +84,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send({'ok': True})
         if p == '/api/v1/games':
             return self.send({'games': GAMES})
+        # Badge images (GV_PREVIEW_BADGES=folder with ps5.png / ps4.png), like the server's badges folder
+        badges = os.environ.get('GV_PREVIEW_BADGES', '')
+        if p == '/api/v1/badges':
+            return self.send({k: (f'/badges/{k.lower()}.png' if badges and os.path.exists(os.path.join(badges, k.lower() + '.png')) else None)
+                              for k in ('PS5', 'PS4')})
+        if p.startswith('/badges/') and badges:
+            f = os.path.join(badges, os.path.basename(p))
+            if os.path.exists(f):
+                body = open(f, 'rb').read()
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/png')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
         if p.startswith('/api/v1/games/'):
             parts = p.split('/')
             g = next((x for x in GAMES if str(x['id']) == parts[4]), None)

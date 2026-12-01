@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>
 #include <map>
 #include <memory>
 #include <string>
@@ -849,9 +850,12 @@ class GameVault final : public app::Concept
         const std::string base = server();
         api_.run([this, base] {
             gv::HttpResult r = gv::http("GET", base + "/api/v1/games?apps=hide&sort=title", {}, 15);
-            api_.post([this, r, base] {
+            gv::HttpResult b = gv::http("GET", base + "/api/v1/badges", {}, 5);
+            api_.post([this, r, b, base] {
                 games_busy_ = false;
                 games_server_ = base;
+                if (b.ok())
+                    load_badges(b.body);
                 if (!r.ok())
                 {
                     games_error_ = r.error.empty() ? "No answer" : r.error;
@@ -913,6 +917,114 @@ class GameVault final : public app::Concept
             gv::delete_texture(kv.second.cover);
         games_.swap(next);
         rebuild_rows();
+    }
+
+    // ---- Platform badges: your own PS5 / PS4 images, from the server's badges folder ----
+
+    struct Badge
+    {
+        std::string url;
+        std::uint32_t tex = 0;
+        int w = 0, h = 0;
+    };
+
+    // Logos drawn in black vanish on the dark tag: those (with a see-through background) are drawn white.
+    static void whiten_if_dark(gv::Image *im)
+    {
+        double lum = 0;
+        std::size_t solid = 0, clear = 0;
+        const std::size_t n = static_cast<std::size_t>(im->width) * static_cast<std::size_t>(im->height);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            const std::uint8_t *px = &im->rgba[i * 4];
+            if (px[3] > 128)
+            {
+                lum += (0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2]) / 255.0;
+                ++solid;
+            }
+            else
+                ++clear;
+        }
+        if (!solid || clear < n / 5 || lum / static_cast<double>(solid) > 0.35)
+            return;
+        for (std::size_t i = 0; i < n; ++i)
+            im->rgba[i * 4] = im->rgba[i * 4 + 1] = im->rgba[i * 4 + 2] = 255;
+    }
+
+    void load_badges(const std::string &json)
+    {
+        bool ok = false;
+        const gv::Json j = gv::Json::parse(json, &ok);
+        if (!ok)
+            return;
+        for (const char *platform : {"PS5", "PS4"})
+        {
+            std::string url = j[platform].str();
+            const std::string path = url.substr(0, url.find('?'));
+            auto ends = [&](const char *ext) {
+                const std::size_t n = std::strlen(ext);
+                return path.size() > n && strcasecmp(path.c_str() + path.size() - n, ext) == 0;
+            };
+            if (!(ends(".png") || ends(".jpg") || ends(".jpeg")))
+                url.clear(); // SVG / WebP badges are for the web page: the text tag stays
+            Badge &have = badges_[platform];
+            if (url == have.url)
+                continue;
+            gv::delete_texture(have.tex);
+            have = Badge{};
+            have.url = url;
+            if (url.empty())
+                continue;
+            const std::string full = media(url);
+            const std::string key = platform;
+            auto work = [this, full, url, key] {
+                gv::HttpResult r = gv::http("GET", full, {}, 10, 2u * 1024u * 1024u);
+                auto image = std::make_shared<gv::Image>();
+                const bool good = r.ok() && gv::decode_image(r.body, image.get());
+                if (good)
+                {
+                    gv::shrink_to(image.get(), 256);
+                    whiten_if_dark(image.get());
+                }
+                images_.post([this, image, good, url, key] {
+                    Badge &b = badges_[key];
+                    if (!good || b.url != url)
+                        return;
+                    b.tex = gv::upload_texture(*image);
+                    b.w = image->width;
+                    b.h = image->height;
+                });
+            };
+            if (snapshot_)
+            {
+                work();
+                images_.run_posted();
+            }
+            else
+                images_.run(work);
+        }
+    }
+
+    // A platform tag: your badge image when there is one, else the name. Returns its width.
+    float draw_platform_tag(gfx::DrawList &list, const std::string &platform, float x, float y, float h, float size,
+                            const Color *ring) const
+    {
+        const ui::Fonts &f = context_.fonts;
+        auto it = badges_.find(platform);
+        const bool img = it != badges_.end() && it->second.tex && it->second.h > 0;
+        const float ih = h - 12;
+        const float iw = img ? ih * static_cast<float>(it->second.w) / static_cast<float>(it->second.h) : 0.0f;
+        const float w = img ? iw + 20 : f.semibold.measure(platform, size) + h * 0.6f;
+        const Rect r{x, y, w, h};
+        if (ring)
+            list.bordered_rect(r, 7, kBg.with_alpha(0.8f), 3.0f, *ring);
+        else
+            list.rounded_rect(r, 7, kBg.with_alpha(0.8f));
+        if (img)
+            list.image(it->second.tex, {x + 10, y + 6, iw, ih}, {0, 0, 1, 1}, kWhite, 0);
+        else
+            ui::text(list, f.semibold, platform, x + w / 2, y + h / 2 + size * 0.36f, size, kInk, Align::center, 1.0f);
+        return w;
     }
 
     void load_cover(Game &g)
@@ -1021,6 +1133,9 @@ class GameVault final : public app::Concept
             games_server_ = server();
             merge_games(j["games"]);
         }
+        gv::HttpResult b = gv::http("GET", server() + "/api/v1/badges", {}, 5);
+        if (b.ok())
+            load_badges(b.body);
     }
 
     // ---- library ---------------------------------------------------------------------
@@ -1414,10 +1529,9 @@ class GameVault final : public app::Concept
         }
         draw_cover(list, g, r, 12, 22);
         // Platform tag
-        const float pw = f.semibold.measure(g.platform, 15) + 18;
         // The ring says whether it works on this PS5: green yes, yellow not tested, red no.
-        list.bordered_rect({r.x + 10, r.y + 10, pw, 30}, 7, kBg.with_alpha(0.8f), 3.0f, works_ring(g.works));
-        ui::text(list, f.semibold, g.platform, r.x + 10 + pw / 2, r.y + 31, 15, kInk, Align::center, 1.0f);
+        const Color ring = works_ring(g.works);
+        draw_platform_tag(list, g.platform, r.x + 10, r.y + 10, 30, 15, &ring);
         if (g.favourite)
             list.star(r.x + r.w - 26, r.y + r.h - 26, 13, kWarn);
         const GameStatus st = status_of(g, state_);
@@ -2134,9 +2248,8 @@ class GameVault final : public app::Concept
         const float tx = cover.x + cover.w + 52;
         const float tw = 1920 - tx - kMargin;
         float y = 240 + top;
-        const float pw = f.semibold.measure(g->platform, 17) + 24;
-        list.bordered_rect({tx, y - 26, pw, 34}, 8, kBg.with_alpha(0.8f), 3.0f, works_ring(g->works));
-        ui::text(list, f.semibold, g->platform, tx + pw / 2, y - 3, 17, kInk, Align::center, 1.0f);
+        const Color ring = works_ring(g->works);
+        const float pw = draw_platform_tag(list, g->platform, tx, y - 26, 34, 17, &ring);
         std::string genres;
         for (const gv::Json &x : detail_["genres"].items())
             genres += (genres.empty() ? "" : " · ") + clean(x.str());
@@ -2460,9 +2573,7 @@ class GameVault final : public app::Concept
             if (focused)
                 list.rounded_rect({r.x - 5, r.y - 5, r.w + 10, r.h + 10}, 22, kWhite);
             list.rounded_rect(r, 18, focused ? Color::rgb(0x161B24) : kPanel);
-            const float pw = f.semibold.measure(j.platform, 15) + 18;
-            list.rounded_rect({r.x + 24, r.y + 20, pw, 28}, 7, kBg);
-            ui::text(list, f.semibold, j.platform, r.x + 24 + pw / 2, r.y + 40, 15, kInk, Align::center);
+            const float pw = draw_platform_tag(list, j.platform, r.x + 24, r.y + 20, 28, 15, nullptr);
             ui::text(list, f.semibold, fit(f.semibold, j.title, 26, r.w - 500), r.x + 36 + pw, r.y + 44, 26, kInk);
             std::string line;
             const std::string state_word = j.state == "queued" ? "Waiting" : j.state == "downloading" ? "Downloading"
@@ -3446,6 +3557,7 @@ class GameVault final : public app::Concept
     Section section_ = Section::library;
 
     ServiceState state_;
+    std::map<std::string, Badge> badges_;
     // Kids mode
     PinStep pin_step_ = PinStep::none;
     std::string pin_, first_pin_, pin_error_;
