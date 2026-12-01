@@ -164,6 +164,15 @@ HttpResult http(const std::string &method, const std::string &url, const std::st
     std::string request = method + " " + u.path + " HTTP/1.1\r\nHost: " + u.host + ":" +
                           std::to_string(u.port) +
                           "\r\nUser-Agent: GameVault-PS5-App\r\nAccept-Encoding: identity\r\nConnection: close\r\n";
+    {
+        // This PS5's own address, for the server's Activity page (Docker hides it there).
+        sockaddr_in me{};
+        socklen_t len = sizeof me;
+        char ip[INET_ADDRSTRLEN];
+        if (getsockname(fd, reinterpret_cast<sockaddr *>(&me), &len) == 0 && me.sin_family == AF_INET &&
+            (ntohl(me.sin_addr.s_addr) >> 24) != 127 && inet_ntop(AF_INET, &me.sin_addr, ip, sizeof ip))
+            request += std::string("X-GameVault-Device: ") + ip + "\r\n";
+    }
     if (!body.empty() || method == "POST" || method == "PUT")
         request += "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
     request += "\r\n";

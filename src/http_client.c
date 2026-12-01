@@ -96,6 +96,14 @@ static int http_get_impl(char *buf, const char *url, int64_t from, int64_t to, h
   sbuf_t req;
   sbuf_init(&req);
   sbuf_printf(&req, "GET %s HTTP/1.1\r\nHost: %s:%d\r\nUser-Agent: GameVault-PS5\r\nAccept-Encoding: identity\r\nConnection: close\r\n", u.path, u.host, u.port);
+  /* This PS5's own address: the server sits behind Docker, which hides it (Activity page). */
+  struct sockaddr_in me;
+  socklen_t melen = sizeof me;
+  if (getsockname(fd, (struct sockaddr *)&me, &melen) == 0 && me.sin_family == AF_INET &&
+      (ntohl(me.sin_addr.s_addr) >> 24) != 127) {
+    char ip[INET_ADDRSTRLEN];
+    if (inet_ntop(AF_INET, &me.sin_addr, ip, sizeof ip)) sbuf_printf(&req, "X-GameVault-Device: %s\r\n", ip);
+  }
   if (from >= 0) {
     if (to >= 0) sbuf_printf(&req, "Range: bytes=%lld-%lld\r\n", (long long)from, (long long)to);
     else sbuf_printf(&req, "Range: bytes=%lld-\r\n", (long long)from);
