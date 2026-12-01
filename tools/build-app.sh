@@ -40,6 +40,24 @@ rm -rf "$WORK/.deps" && ln -s "$KIT/.deps" "$WORK/.deps"
 rm -rf "$WORK/src/concepts" && mkdir -p "$WORK/src/concepts"
 cp -a "$root/app/screens/." "$WORK/src/concepts/"
 cp -a "$root/app/overrides/." "$WORK/"
+# Game names have accents (Ragnarök, Pokémon, Ōkami): the kit's fonts hold only basic
+# Latin, so the ones the app uses are baked again with the "european" set (accented
+# Latin, Greek, Cyrillic, ™ and curly quotes) on a bigger atlas. Kept with the kit.
+FONTS_DONE="$KIT/.gv-fonts-european"
+if [[ ! -f "$FONTS_DONE/inter-regular.huifont" ]]; then
+    echo "==> [app] Baking fonts with accented letters"
+    cxx=$(command -v "${HOST_CXX:-clang++}" || command -v clang++-18 || command -v g++)
+    mkdir -p "$FONTS_DONE" "$WORK/build/host"
+    "$cxx" -std=c++20 -O2 -w "$WORK/tools/font-baker/bake_font.cpp" -o "$WORK/build/host/bake_font"
+    while read -r source output size range; do
+        "$WORK/build/host/bake_font" "$WORK/third_party/fonts/$source" "$FONTS_DONE/$output.huifont" "$size" "$range" 2048 european >/dev/null
+    done <<'FONTS'
+Inter-Regular.ttf inter-regular 56 8
+Inter-SemiBold.ttf inter-semibold 56 8
+Montserrat-Medium.ttf montserrat-medium 56 8
+FONTS
+fi
+cp "$FONTS_DONE"/*.huifont "$WORK/assets/fonts/"
 # Boot markers (see src/runtime/gv_boot_marker.c): how far a launch got.
 python3 - "$WORK/src/main.cpp" <<'PY'
 import sys

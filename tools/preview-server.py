@@ -16,7 +16,7 @@ import sys
 from PIL import Image, ImageDraw
 
 PORT = int(sys.argv[1])
-NAMES = ['Aurora Drift', 'Brass Lantern', 'Cinder Peak', 'Delta Signal', 'Echo Harbour', 'Fable Engine',
+NAMES = ['Aurora Drift: Ragnarök', 'Brass Lantern™', 'Cinder Peak: Ōkami Édition', 'Delta Signal', 'Echo Harbour', 'Fable Engine',
          'Granite Sky', 'Hollow Tide', 'Iron Meadow', 'Juniper Run', 'Kestrel Point', 'Lumen Vale',
          'Marrow Coast', 'Nimbus Yard', 'Orchid Line', 'Pale Comet', 'Quartz Hollow', 'Rook and Ruin',
          'Saffron Gate', 'Tundra Bloom', 'Umbra Works', 'Velvet Orbit']
