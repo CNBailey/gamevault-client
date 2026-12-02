@@ -257,7 +257,8 @@ static void check(void) {
   settings_t s = settings_get();
   if (!s.server[0]) return;
   char url[400], err[200] = { 0 };
-  snprintf(url, sizeof url, "%s/api/v1/client", s.server);
+  /* refresh=1: the server looks on GitHub first (unless it just did) */
+  snprintf(url, sizeof url, "%s/api/v1/client?refresh=1", s.server);
   sbuf_t body;
   sbuf_init(&body);
   int status = 0;
@@ -337,15 +338,15 @@ static void *tile_thread(void *arg) {
   install_folder();
   read_elf_version();
   char last_server[256] = { 0 };
-  int64_t last = 0;
   sleep(3);
+  /* Checks once at start-up (and when the server address changes), then only when asked:
+     Settings > Check for updates. No timer. */
   for (;;) {
     settings_t s = settings_get();
-    if (check_requested || strcmp(s.server, last_server) || now_ms() - last > 6LL * 3600 * 1000) {
+    if (check_requested || strcmp(s.server, last_server)) {
       check_requested = 0;
       snprintf(last_server, sizeof last_server, "%s", s.server);
       check();
-      last = now_ms();
     }
     /* Put the folder back if it was deleted. */
     char p[700];

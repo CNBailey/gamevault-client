@@ -50,7 +50,7 @@ GameVault puts a native PS5 app, **GameVault**, in `/data/homebrew/PPSA99688`, a
 
 The app is only a window: the downloads run in the background service (`gamevault.elf`), so they carry on when the app is closed. If the service isn't running when you open the app, the app starts it by sending the copy of `gamevault.elf` kept in its folder to the ELF loader on port 9021 (or 9027).
 
-That copy comes from your GameVault server, which fetches the newest release from GitHub every 6 hours. When a newer version is ready, Settings shows **Update GameVault** (and the browser version an **Update to x.y.z** button): GameVault restarts as the new version, a download in progress carries on, and the home-screen app is replaced with the new one.
+That copy comes from your GameVault server, which fetches the newest release from GitHub. GameVault checks once when it starts and whenever you choose **Settings → Check for updates**; there's no timer. When a newer version is ready, Settings shows **Update GameVault** (and the browser version an **Update to x.y.z** button): GameVault restarts as the new version, a download in progress carries on, and the home-screen app is replaced with the new one.
 
 If you had the 0.2 tile on the home screen and it shows an error, delete the tile from the home screen (Options › Delete) and load ShadowMountPlus again, so it adds the new app.
 
